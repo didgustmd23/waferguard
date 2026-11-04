@@ -298,7 +298,7 @@ class UiDialogueAppTest(unittest.TestCase):
 
             with patch("src.ui.dialogue_view.UiDialogue", side_effect=lambda settings: UiDialogue(
                     settings, factory=lambda config: backend, ledger=ledger)):
-                app = AppTest.from_file(str(ROOT / "src/ui/app.py")).run()
+                app = AppTest.from_file(str(ROOT / "tests/agents/legacy_llm_menu_app.py")).run()
                 app.checkbox(key="ui_show_advanced_tools").check().run()
                 app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                 app.selectbox(key="ui_source_mode_widget").set_value("데이터 없이 제안만 검토").run()
@@ -325,7 +325,7 @@ class UiDialogueAppTest(unittest.TestCase):
                 return UiDialogue(settings, factory=lambda config: backend, ledger=ledger)
 
             with patch("src.ui.dialogue_view.UiDialogue", side_effect=factory):
-                app = AppTest.from_file(str(ROOT / "src/ui/app.py")).run()
+                app = AppTest.from_file(str(ROOT / "tests/agents/legacy_llm_menu_app.py")).run()
                 app.checkbox(key="ui_show_advanced_tools").check().run()
                 app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                 app.selectbox(key="ui_source_mode_widget").set_value("데이터 없이 제안만 검토").run()
@@ -361,7 +361,7 @@ class UiDialogueAppTest(unittest.TestCase):
 
             with patch("src.ui.dialogue_view.UiDialogue", side_effect=factory), \
                     patch("src.ui.dialogue_view.list_saved_proposals", side_effect=lambda: list_saved_proposals(root=root)):
-                app = AppTest.from_file(str(ROOT / "src/ui/app.py")).run()
+                app = AppTest.from_file(str(ROOT / "tests/agents/legacy_llm_menu_app.py")).run()
                 app.checkbox(key="ui_show_advanced_tools").check().run()
                 app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                 app.selectbox(key="ui_source_mode_widget").set_value("데이터 없이 제안만 검토").run()
@@ -405,7 +405,7 @@ class UiDialogueAppTest(unittest.TestCase):
 
             with patch("src.ui.dialogue_view.UiDialogue", side_effect=factory), \
                     patch("src.ui.dialogue_view.list_saved_proposals", side_effect=lambda: list_saved_proposals(root=root)):
-                app = AppTest.from_file(str(ROOT / "src/ui/app.py")).run()
+                app = AppTest.from_file(str(ROOT / "tests/agents/legacy_llm_menu_app.py")).run()
                 app.checkbox(key="ui_show_advanced_tools").check().run()
                 app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                 app.selectbox(key="ui_source_mode_widget").set_value("데이터 없이 제안만 검토").run()
@@ -421,7 +421,7 @@ class UiDialogueAppTest(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
 
         with patch("src.ui.dialogue_view.UiDialogue", side_effect=ImportError):
-            app = AppTest.from_file(str(ROOT / "src/ui/app.py")).run()
+            app = AppTest.from_file(str(ROOT / "tests/agents/legacy_llm_menu_app.py")).run()
             app.checkbox(key="ui_show_advanced_tools").check().run()
             app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
             app.selectbox(key="ui_source_mode_widget").set_value("데이터 없이 제안만 검토").run()

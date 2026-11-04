@@ -1,4 +1,4 @@
-"""승인된 Train·Validation 내보내기와 부모 검증·기존 실행기 커밋을 연결한다."""
+"""승인된 확정 구간(Train·Validation·Test 원본) 내보내기와 부모 검증·기존 실행기 커밋을 연결한다."""
 
 from dataclasses import asdict
 import json
@@ -144,7 +144,8 @@ class PartitionExportTool(SnapshotEdaTool):
             return ToolResult("blocked_input", errors=("WORKER_INPUT_BLOCKED",))
 
         reply = WorkerResult.from_json(_read_file(reply_path, 65536).decode("utf-8"))
-        report = read_partition_export(staged / "exports", self.contract)
+        # 커밋 전 Test 값은 승인된 출처를 부모가 다시 읽어 대조한다. 자체 영수증·해시만 맞춘 위조는 등록하지 않는다.
+        report = read_partition_export(staged / "exports", self.contract, against_source=True)
 
         if not reply.matches(request) or reply.status != "succeeded" or reply.artifact_refs != ("exports",) or report is None:
             return ToolResult("blocked_input", errors=("WORKER_INPUT_BLOCKED",))
@@ -153,7 +154,7 @@ class PartitionExportTool(SnapshotEdaTool):
             return ToolResult("blocked_input", errors=("WORKER_CANCELLED",))
 
         # 완료 폴더는 기존 구간 입력 계약을 유지한다. 운송 증거는 별도 worker 폴더에 보존한다.
-        for name in ("train", "validation"):
+        for name in ("train", "validation", "test"):
             shutil.copytree(staged / "exports" / name, output / name)
 
         shutil.copyfile(staged / "exports/partition_exports.json", output / "partition_exports.json")
@@ -161,7 +162,7 @@ class PartitionExportTool(SnapshotEdaTool):
         if read_partition_export(output, self.contract) != report or self.cancel.is_set():
             return ToolResult("blocked_input", errors=("WORKER_INPUT_BLOCKED",))
 
-        return ToolResult("passed", artifact_refs=("train", "validation", "partition_exports.json"))
+        return ToolResult("passed", artifact_refs=("train", "validation", "test", "partition_exports.json"))
 
     def validate(self, output, arguments):
         """검증·커밋 직전 입력을 재확인한다. 완료 표식은 실행 관리자만 생성한다."""
@@ -190,7 +191,7 @@ class PartitionExportTool(SnapshotEdaTool):
         ):
             return False
 
-        report = read_partition_export(output, self.contract, committed=(output / "AGENT_COMPLETE.json").exists())
+        report = read_partition_export(output, self.contract, committed=(output / "AGENT_COMPLETE.json").exists(), against_source=True)
 
         return report is not None and report == read_partition_export(Path(request.output_directory) / "exports", self.contract)
 

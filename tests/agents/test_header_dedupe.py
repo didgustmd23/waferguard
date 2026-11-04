@@ -402,7 +402,7 @@ class DedupeAppTest(unittest.TestCase):
                     patch("src.ui.profiling_service.SNAPSHOT_ROOT", root / "derived"), \
                     patch("src.ui.runtime_notice.server_permissions",
                           return_value={"elevated": True, "pid": 1, "python": "synthetic"}):
-                app = AppTest.from_file(str(PROJECT_ROOT / "src/ui/app.py"), default_timeout=60).run()
+                app = AppTest.from_file(str(PROJECT_ROOT / "tests/agents/legacy_llm_menu_app.py"), default_timeout=60).run()
                 app.checkbox(key="ui_show_advanced_tools").check().run()
                 app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                 app.selectbox(key="ui_source_mode_widget").set_value("기존 CSV snapshot").run()

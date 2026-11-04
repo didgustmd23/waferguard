@@ -59,6 +59,8 @@ class CsvProbeCoreTest(unittest.TestCase):
     def test_worker_values_match_fixed_expectations(self):
         checks = verify_outputs(self.root, self.outputs)
         self.assertTrue(all(checks.values()), checks)
+        # 검사기는 Test 원본 내보내기 값과 Test 미변환을 각각 확인한다.
+        self.assertTrue({"export_test_matches", "no_test_transformed_outputs"} <= set(checks))
 
     def test_reply_requires_current_job_and_resource_cleanup(self):
         for stage, (task, family, request) in self.tasks.items():

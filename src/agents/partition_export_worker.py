@@ -1,4 +1,7 @@
-"""승인된 분할 위치대로 CSV를 스트리밍 추출하는 격리용 진입점. 분할 재생성·전처리는 하지 않는다."""
+"""승인된 분할 위치대로 CSV를 스트리밍 추출하는 격리용 진입점. 분할 재생성·전처리는 하지 않는다.
+
+확정 Train·Validation·Test를 각각 별도 파일로 쓴다. Test도 다른 구간과 같은 방식(값 변환 없음)이며 통계·기준은 계산하지 않는다.
+"""
 
 import hashlib
 from pathlib import Path
@@ -28,8 +31,8 @@ class BoundedCsvWriter:
 
 
 def execute_request(request, root):
-    """고정 경로·원본·분할·설정을 대조하고 Train·Validation만 새 파일에 기록한다."""
-    if request.policy_version == "partition_export_v2":
+    """고정 경로·원본·분할·설정을 대조하고 확정 세 구간을 새 파일에 기록한다."""
+    if request.policy_version == "partition_export_v4":
         from src.agents.tabular_worker_input import execute_export
         return execute_export(request, root)
     from contextlib import ExitStack
@@ -56,7 +59,7 @@ def execute_request(request, root):
     try:
         if (
             request.task_id != root.name or request.stage != "ingest" or request.action_id != "run_ingest"
-            or request.policy_version != "partition_export_v1" or request.dependency_directories
+            or request.policy_version != "partition_export_v3" or request.dependency_directories
             or request.input_files != (str(source), str(source.parent / "snapshot.json"), str(settings), str(split_file))
             or request.output_directory != str(output) or request.scratch_directory != str(root / "scratch/task")
         ):
@@ -67,7 +70,8 @@ def execute_request(request, root):
         with settings.open("rb") as stream:
             packet = _decode(stream.read(65537).decode("utf-8"))
 
-        if set(packet) != {"version", "snapshot", "profile", "limits", "split_evidence_id", "split_file_sha256", "max_partition_bytes", "code_id"}:
+        if set(packet) != {"version", "snapshot", "profile", "limits", "split_evidence_id", "split_file_sha256", "max_partition_bytes",
+                           "code_id", "output_partitions"} or packet["output_partitions"] != ["train", "validation", "test"]:
             raise ValueError("내보내기 요청의 설정 필드가 올바르지 않습니다.")
 
         expected = Snapshot(**packet["snapshot"])
@@ -75,7 +79,7 @@ def execute_request(request, root):
         maximum = packet["max_partition_bytes"]
 
         if (
-            packet["version"] != "partition_export_v1" or _digest(packet) != request.config_id
+            packet["version"] != "partition_export_v3" or _digest(packet) != request.config_id
             or packet["limits"] != asdict(request.limits) or profile.adapter_id != "tabular_csv_v1"
             or request.source_id != "csv:" + expected.sha256
             or type(maximum) is not int or maximum < 1
@@ -124,14 +128,15 @@ def execute_request(request, root):
         if count > 1_000_000 or sorted(all_positions) != list(range(count)):
             raise ValueError("분할 위치에 중복·누락이 있거나 한도를 초과했습니다.")
 
+        names = ("train", "validation", "test")
         destinations = {}
 
-        for name in ("train", "validation"):
+        for name in names:
             destinations.update({position: name for position in partitions[name]})
 
         stage = "CSV_LOAD"
         target = output / "exports"
-        written = {"train": 0, "validation": 0}
+        written = {name: 0 for name in names}
 
         with source.open(encoding="utf-8-sig", newline="") as stream, ExitStack() as stack:
             reader = iter_csv_rows(stream)
@@ -143,7 +148,7 @@ def execute_request(request, root):
             target.mkdir(exist_ok=False)
             streams, bounded, writers = {}, {}, {}
 
-            for name in ("train", "validation"):
+            for name in names:
                 directory = target / name
                 directory.mkdir()
                 streams[name] = stack.enter_context((directory / "input.bin").open("xb"))
@@ -157,12 +162,10 @@ def execute_request(request, root):
                 if index >= count or len(row) != len(header):
                     raise ValueError("원본 행 수·컬럼 수와 분할 계약이 다릅니다.")
 
-                name = destinations.get(index)
-
-                if name is not None:
-                    # 값·문자열 표현은 그대로 두고 CSV 구분자 인용만 표준 writer로 기록한다.
-                    writers[name].writerow(row)
-                    written[name] += 1
+                # 세 구간이 모든 위치를 덮는다(위에서 완전성 확인). 값·문자열 표현은 그대로 두고 CSV 인용만 표준 writer로 기록한다.
+                name = destinations[index]
+                writers[name].writerow(row)
+                written[name] += 1
 
                 observed += 1
 
@@ -180,7 +183,7 @@ def execute_request(request, root):
 
         records = {}
 
-        for name in ("train", "validation"):
+        for name in names:
             snapshot = Snapshot(bounded[name].size, bounded[name].digest.hexdigest(), maximum)
 
             with (target / name / "input.bin").open("rb") as stream:
@@ -194,7 +197,7 @@ def execute_request(request, root):
 
         with (target / "partition_exports.json").open("x", encoding="utf-8") as stream:
             json.dump({
-                "schema_version": "partition_exports_v1", "split_evidence_id": packet["split_evidence_id"],
+                "schema_version": "partition_exports_v3", "split_evidence_id": packet["split_evidence_id"],
                 "source_id": proposal["source_id"], "proposal_id": proposal["proposal_id"],
                 "roles": asdict(profile.roles), "partitions": records,
             }, stream, ensure_ascii=False, allow_nan=False)

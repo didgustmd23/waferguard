@@ -82,10 +82,10 @@ def prepare_task(root, stage, outputs, limits):
         snapshot = create_snapshot(source, task / "input/snapshot", max_input_bytes=MAXIMUM)
         split = outputs["commit_split"] / "split/split.json"
         shutil.copyfile(split, task / "input/split.json")
-        packet = {"version": "partition_export_v1", "snapshot": asdict(snapshot), "profile": profile().to_dict(),
+        packet = {"version": "partition_export_v3", "snapshot": asdict(snapshot), "profile": profile().to_dict(),
                   **common, "split_evidence_id": "1" * 64, "split_file_sha256": _fingerprint(split)["sha256"],
-                  "max_partition_bytes": MAXIMUM}
-        family, settings, policy = "export", "export.json", "partition_export_v1"
+                  "max_partition_bytes": MAXIMUM, "output_partitions": ["train", "validation", "test"]}
+        family, settings, policy = "export", "export.json", "partition_export_v3"
         files = ["snapshot/input.bin", "snapshot/snapshot.json", settings, "split.json"]
         action, source_id = "run_ingest", "csv:" + snapshot.sha256
     elif stage == "derive_preparation":

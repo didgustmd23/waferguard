@@ -20,7 +20,8 @@ SCOPE = "CSV 분할·전처리"
 
 
 def selected(session):
-    return session.get("ui_workflow_mode", "LLM 제안") == "LLM 제안" and session.get("ui_proposal_scope") == SCOPE
+    # 'LLM 제안' 화면은 메뉴에서 숨겼다. 모드 값이 없는 세션을 그 화면으로 해석하지 않는다(기본값 없음).
+    return session.get("ui_workflow_mode") == "LLM 제안" and session.get("ui_proposal_scope") == SCOPE
 
 
 class CsvPlanDialogue(UiDialogue):

@@ -181,7 +181,11 @@ class TaskOrchestratorTest(unittest.TestCase):
         partitions = {row["대상 구간"]: row for row in facts["comparison"] if row["항목"] == "구간 행 수"}
         self.assertEqual(set(partitions), {"train", "validation", "test"})
         self.assertTrue(partitions["train"]["처리 후"].endswith("행 변환"))
-        self.assertEqual(partitions["test"]["처리 후"], "변환하지 않음")
+        # Test는 변환하지 않고 확정 배정 행을 원래 값 그대로 전달 묶음 test/에 제공한다(2026-11-04 정책).
+        self.assertTrue(partitions["test"]["처리 후"].startswith("변환하지 않음 (원본 "))
+        self.assertIn("test/", partitions["test"]["처리 후"])
+        self.assertEqual(task["consents"]["C"]["content"]["test_output"], "verbatim_test_v1")
+        self.assertEqual(task["consents"]["D"]["content"]["test_output"], "verbatim_test_v1")
         # 출력 결측은 적용 검증기가 출력 파일로 대조한 구간별 값이며 전체 입력 진단 결측과 같은 행에 두지 않는다.
         output = {row["대상 구간"]: row["처리 후"] for row in facts["comparison"] if row["항목"] == "출력 결측"}
         self.assertEqual(output, {"train": 0, "validation": 0})
@@ -190,8 +194,10 @@ class TaskOrchestratorTest(unittest.TestCase):
         self.assertEqual({row["컬럼"]: row["역할"] for row in facts["processing"]}["label"], "target")
         self.assertTrue(facts["images"])
         # 2026-10-22부터 Test 미적용은 경고 절의 '미처리'로 분류한다.
-        self.assertIn({"구분": "미처리", "내용": "Test 구간에는 변환을 적용하지 않았습니다."}, facts["warnings"])
+        self.assertIn({"구분": "미처리", "내용": "Test 구간: 확정 배정 행을 변환 없이 원래 값으로 test/에 제공했습니다. "
+                                              "기준 산출·변환에는 쓰지 않았습니다."}, facts["warnings"])
         self.assertTrue(any(row["파일"] == "prepared/train_features.csv" for row in facts["files"]))
+        self.assertTrue({"test/test.csv", "test/test_rows.json"} <= {row["파일"] for row in facts["files"]})
         body = task["report"]["text"].split("## 기술 상세")[0]
 
         for detail in (task["snapshot"]["snapshot"]["sha256"], task["steps"]["split"]["run_name"], str(self.root)):

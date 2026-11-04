@@ -4,6 +4,7 @@
 다시 셀 수 있는 값(유한성·상수 채널·표본 수·순서)은 정확히 대조한다. 하나라도 다르면 None을 돌려 등록하지 않는다.
 """
 
+import json
 import math
 from pathlib import Path
 import struct
@@ -13,11 +14,13 @@ import numpy as np
 from src.preprocessing.array_dataset import (KEY, MAX_CHANNELS, MAX_CLASSES, MAX_MEMBERS, PREVIEW_LIMIT,
                                              base_mapping, check_mapping, impact_totals, sample_candidates)
 from . import strict_json
+from .array_task_worker import README, TEST_MEMBERS
 from .artifacts import _is_link
 from .isolated_eda import _read_file, _valid_png
 
 
 MAX_RECORD_BYTES = 64 * 1024 * 1024
+TEST_META_FIELDS = {"version", "positions", "sample_id", "label", "group", "source_keys", "dtype", "shape", "transformed", "fit_used"}
 MAX_PREVIEW_BYTES = 512 * 1024
 SPLITS = ("train", "validation", "test")
 
@@ -348,24 +351,159 @@ def _npy(path, shape):
     return array if np.isfinite(array).all() else None
 
 
+def _safe_file(path):
+    return not _is_link(path) and path.is_file() and path.stat().st_nlink == 1
+
+
+def _test_expected(packet, assignment):
+    """Test 원본 묶음의 기대 멤버별 dtype·shape. 승인 packet의 헤더·매핑과 확정 Test 위치로만 정한다."""
+    headers, mapping = packet["headers"], packet["mapping"]
+    count = len(assignment["partitions"]["test"])
+    return {member: (headers[mapping[member]]["dtype"], [count] + headers[mapping[member]]["shape"][1:])
+            for member in TEST_MEMBERS if mapping[member] is not None}
+
+
+def _test_archive(path, expected):
+    """Test npz를 pickle 없이 읽는다. 멤버 집합·비압축·멤버 크기, 읽기 전 npy 헤더, 읽은 뒤 dtype·shape·C 순서·object 금지를 확인한다. 실패하면 None."""
+    import zipfile
+
+    if not _safe_file(path):
+        return None
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            infos = archive.infolist()
+
+            if sorted(info.filename for info in infos) != sorted(name + ".npy" for name in expected):
+                return None
+
+            for info in infos:
+                dtype, shape = expected[info.filename[:-4]]
+
+                # 헤더(최대 수 KiB)를 더한 멤버 크기 상한으로 압축 해제 폭주를 막는다.
+                if (info.compress_type != zipfile.ZIP_STORED or info.flag_bits & 0x1
+                        or info.file_size > math.prod(shape) * np.dtype(dtype).itemsize + 4096):
+                    return None
+
+                # np.load는 헤더 shape만큼 먼저 할당하므로, 읽기 전에 헤더(dtype·shape·저장 순서)와 멤버 전체 길이를 기대값과 대조한다.
+                with archive.open(info) as stream:
+                    version = np.lib.format.read_magic(stream)
+
+                    if version not in ((1, 0), (2, 0)):
+                        return None
+
+                    reader = np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0
+                    header_shape, fortran, header_dtype = reader(stream, max_header_size=10000)
+
+                    if (header_dtype.hasobject or header_dtype.str != dtype or list(header_shape) != shape or fortran
+                            or info.file_size != stream.tell() + math.prod(shape) * header_dtype.itemsize):
+                        return None
+
+        with np.load(path, allow_pickle=False) as archive:
+            loaded = {name: archive[name] for name in expected}
+    except (zipfile.BadZipFile, EOFError, ValueError, OSError):
+        # 손상·잘린 묶음은 예외로 흘리지 않고 등록 거부로 처리한다.
+        return None
+
+    for name, value in loaded.items():
+        if value.dtype.hasobject or value.dtype.str != expected[name][0] or list(value.shape) != expected[name][1] or not value.flags.c_contiguous:
+            return None
+
+    return loaded
+
+
+def read_test_output(directory, packet, assignment):
+    """적용 결과의 Test 원본 폴더 구조와 기록을 검사한다(원본 대조는 verify_test_samples). 통과하면 (meta, 배열들)."""
+    root = Path(directory) / "test"
+
+    if _is_link(root) or not root.is_dir() or _names(root) != {"test.npz", "test_meta.json"} or not _safe_file(root / "test_meta.json"):
+        return None
+
+    meta, positions, mapping = _json(root / "test_meta.json"), assignment["partitions"]["test"], packet["mapping"]
+    expected = _test_expected(packet, assignment)
+
+    if (type(meta) is not dict or set(meta) != TEST_META_FIELDS or meta["version"] != "array_test_meta_v1"
+            or meta["positions"] != positions or meta["transformed"] is not False or meta["fit_used"] is not False
+            or meta["source_keys"] != {member: mapping[member] for member in TEST_MEMBERS}
+            or meta["dtype"] != {name: value[0] for name, value in expected.items()}
+            or meta["shape"] != {name: value[1] for name, value in expected.items()}
+            or type(meta["sample_id"]) is not list or len(meta["sample_id"]) != len(positions)
+            or any(type(value) is not str or len(value) > 200 for value in meta["sample_id"])
+            or any((meta[role] is None) != (mapping[role] is None) or (meta[role] is not None and (
+                type(meta[role]) is not list or len(meta[role]) != len(positions) or not all(_scalar(value) for value in meta[role])))
+                for role in ("label", "group"))):
+        return None
+
+    arrays = _test_archive(root / "test.npz", expected)
+    return None if arrays is None else (meta, arrays)
+
+
+def verify_test_samples(directory, packet, assignment, snapshot_directory, snapshot):
+    """부모가 승인된 입력 복사본을 다시 열어 Test 표본·라벨·그룹·ID와 메타데이터가 확정 Test 위치의 원본과 같은지 대조한다.
+
+    worker 산출물과 그 기록을 함께 고친 위조도 거부한다. 비교는 dtype·shape·바이트(NaN 포함) 동일성이다.
+    """
+    from src.preprocessing.array_dataset import meta_missing
+    from .array_task_worker import _meta, _split_ids, test_members
+    from .input_snapshot import verify_snapshot
+
+    try:
+        output = read_test_output(directory, packet, assignment)
+
+        if output is None or not verify_snapshot(Path(snapshot_directory), snapshot):
+            return False
+
+        meta, arrays = output
+        source = Path(snapshot_directory) / "input.bin"
+        headers, mapping, positions = packet["headers"], packet["mapping"], assignment["partitions"]["test"]
+        original = test_members(source, headers, mapping, positions)
+
+        if set(original) != set(arrays) or any(original[name].dtype != arrays[name].dtype or original[name].shape != arrays[name].shape
+                                               or original[name].tobytes() != arrays[name].tobytes() for name in original):
+            return False
+
+        labels, groups, ids = _split_ids(source, headers, mapping, headers[mapping["samples"]]["shape"][0])
+        missing = None if labels is None else meta_missing(labels)
+        expected = strict_json.loads(json.dumps(_meta(positions, labels, groups, ids, missing), ensure_ascii=False, allow_nan=False),
+                                     MAX_RECORD_BYTES)
+
+        if any(meta[key] != expected[key] for key in ("positions", "sample_id", "label", "group")):
+            return False
+
+        # 대조 중 입력 복사본이 바뀌었으면 결과를 인정하지 않는다.
+        return verify_snapshot(Path(snapshot_directory), snapshot)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, UnicodeError, RecursionError, AttributeError):
+        return False
+
+
 def read_application(directory, packet, candidate):
-    """적용 출력·메타데이터·기준 복사본·실측 합계를 검증한다. Test 출력은 없어야 한다."""
+    """적용 출력·메타데이터·기준 복사본·실측 합계와 Test 원본 묶음의 구조를 검증한다. Test 값 대조는 verify_test_samples."""
     from src.preprocessing.array_dataset import channel_first
 
     try:
         root = Path(directory)
         expected = {"train_samples.npy", "validation_samples.npy", "train_meta.json", "validation_meta.json",
-                    "preprocessor.json", "application.json"}
+                    "preprocessor.json", "application.json", "README.md", "test"}
 
         if _names(root) != expected or _json(root / "preprocessor.json") != candidate["state"]:
             return None
 
-        report = _json(root / "application.json")
+        # 안내서는 worker가 임의로 쓰지 못하도록 고정 문구 바이트와 같아야 한다.
+        if not _safe_file(root / "README.md") or _read_file(root / "README.md", 64 * 1024) != README.encode("utf-8"):
+            return None
 
-        if (type(report) is not dict or set(report) != {"version", "binding", "impact", "transformed", "refit", "test_used", "model_trained"}
-                or report["version"] != "array_application_v1" or report["binding"] != packet or report["transformed"] is not True
+        report = _json(root / "application.json")
+        test = candidate["assignment"]["partitions"]["test"]
+
+        if (type(report) is not dict or set(report) != {"version", "binding", "impact", "transformed", "refit", "test_used", "model_trained",
+                                                        "test_output"}
+                or report["version"] != "array_application_v2" or report["binding"] != packet or report["transformed"] is not True
                 or report["refit"] is not False or report["test_used"] is not False or report["model_trained"] is not False
+                or report["test_output"] != {"samples": len(test), "transformed": False, "fit_used": False}
                 or type(report["impact"]) is not dict or set(report["impact"]) != {"train", "validation"}):
+            return None
+
+        if read_test_output(root, packet, candidate["assignment"]) is None:
             return None
 
         shape, mapping = _shape(packet), packet["mapping"]

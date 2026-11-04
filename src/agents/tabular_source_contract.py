@@ -433,33 +433,8 @@ class TabularPartitionInputContract:
 
     def check(self):
         """자기 선언이 아닌 승인·커밋·분할·내보내기 영수증을 재대조한다."""
-        self.split.check()
-        self.export.check()
-        _require(self.split.artifact.scope.source_id == self.export.scope.source_id == self.parent_source_id)
-        _require((self.export.scope.stage, self.export.scope.tool_id) == ("ingest", "run_ingest"))
-        root = _root(self.export.directory)
-        _require({path.name for path in root.iterdir()} == {"partition_exports.json", "train", "validation", "AGENT_COMPLETE.json"})
-        receipt = read_metadata(root / "partition_exports.json")
-        _require(set(receipt) == {"schema_version", "split_evidence_id", "source_id", "roles", "partitions"})
-        _require(receipt["schema_version"] == "partition_exports_v2" and receipt["source_id"] == self.parent_source_id)
-        _require(receipt["split_evidence_id"] == self.split.signature and receipt["roles"] == json.loads(_json(asdict(self.roles))))
-        _require(type(receipt["partitions"]) is dict and set(receipt["partitions"]) == {"train", "validation"})
-        record = receipt["partitions"][self.partition]
-        _require(type(record) is dict and set(record) == {"bundle", "row_positions_sha256"})
-        _require(BundleRef.from_dict(record["bundle"]) == self.bundle)
-        _require(record["row_positions_sha256"] == _digest(list(self.row_positions)) and self.bundle.rows == len(self.row_positions))
-        inspect_bundle(self.bundle_directory, expected=self.bundle, max_bytes=self.bundle.size_bytes)
-        # 실제 행 위치는 기대 지문에 묶인 바이트에서 읽는다. 같은 공개 호출 안의 반복 검사는 그 위치의 해시만 공유한다.
-        positions = scoped_result(self.bundle_directory, expected=self.bundle, condition=("row_positions",),
-                                  compute=lambda: _digest([row[0] for row in iter_bundle_rows(self.bundle_directory, expected=self.bundle)]))
-        _require(positions == _digest(list(self.row_positions)))
-        schema = read_bundle_schema(self.bundle_directory, expected=self.bundle)
-        _require(set(self.roles.required_columns).issubset(column["name"] for column in schema["columns"]))
-        provenance = read_bundle_provenance(self.bundle_directory, expected=self.bundle)
-        _require(provenance.get("parent_source_id") == self.parent_source_id
-                 and provenance.get("split_signature") == self.split.signature
-                 and provenance.get("row_positions_sha256") == record["row_positions_sha256"])
-        return True
+        return check_typed_partition(self.split, self.export, self.partition, self.bundle, self.parent_source_id, self.roles,
+                                     self.row_positions)
 
     def to_dict(self):
         """로컬 구간 계약을 JSON 호환 값으로 반환한다."""
@@ -475,3 +450,50 @@ class TabularPartitionInputContract:
         data["export"] = CommittedArtifact(**_dict(data["export"], CommittedArtifact))
         data["bundle"] = BundleRef.from_dict(data["bundle"])
         return cls(**data)
+
+
+# ==========================================
+# typed 내보내기 구간 검사(Train·Validation 입력 계약과 Test 읽기 결합이 공유)
+# - 구간 목록은 승인 scope 정책으로 정한다: v4는 Test 포함 필수, 그 밖(이전 v2)은 Train·Validation만.
+# - Test는 후보·적용 입력 계약(TabularPartitionInputContract)으로 만들 수 없다. 이 함수만 읽기 결합에 쓴다.
+# ==========================================
+
+def check_typed_partition(split, export, partition, bundle, parent_source_id, roles, row_positions):
+    """확정 분할·커밋 export·영수증·묶음 지문·원래 행 위치·계보를 대조한다.
+
+    row_positions는 호출자가 선언한 구간 행 위치다(입력 계약은 자기 속성, Test 읽기 결합은 확정 분할 위치). 영수증·묶음 바이트의
+    실제 위치와 같아야 한다.
+    """
+    split.check()
+    export.check()
+    _require(split.artifact.scope.source_id == export.scope.source_id == parent_source_id)
+    _require((export.scope.stage, export.scope.tool_id) == ("ingest", "run_ingest"))
+    current = export.scope.policy_version == "partition_export_v4"
+    names = {"train", "validation", "test"} if current else {"train", "validation"}
+    _require(partition in names)
+    root = _root(export.directory)
+    _require({path.name for path in root.iterdir()} == {"partition_exports.json", "AGENT_COMPLETE.json", *names})
+    receipt = read_metadata(root / "partition_exports.json")
+    _require(set(receipt) == {"schema_version", "split_evidence_id", "source_id", "roles", "partitions"})
+    _require(receipt["schema_version"] == ("partition_exports_v4" if current else "partition_exports_v2")
+             and receipt["source_id"] == parent_source_id)
+    _require(receipt["split_evidence_id"] == split.signature and receipt["roles"] == json.loads(_json(asdict(roles))))
+    _require(type(receipt["partitions"]) is dict and set(receipt["partitions"]) == names)
+    positions_expected = _digest(list(row_positions))
+    record = receipt["partitions"][partition]
+    _require(type(record) is dict and set(record) == {"bundle", "row_positions_sha256"})
+    _require(BundleRef.from_dict(record["bundle"]) == bundle)
+    _require(record["row_positions_sha256"] == positions_expected and bundle.rows == len(row_positions))
+    directory = export.directory / partition
+    inspect_bundle(directory, expected=bundle, max_bytes=bundle.size_bytes)
+    # 실제 행 위치는 기대 지문에 묶인 바이트에서 읽는다. 같은 공개 호출 안의 반복 검사는 그 위치의 해시만 공유한다.
+    positions = scoped_result(directory, expected=bundle, condition=("row_positions",),
+                              compute=lambda: _digest([row[0] for row in iter_bundle_rows(directory, expected=bundle)]))
+    _require(positions == positions_expected)
+    schema = read_bundle_schema(directory, expected=bundle)
+    _require(set(roles.required_columns).issubset(column["name"] for column in schema["columns"]))
+    provenance = read_bundle_provenance(directory, expected=bundle)
+    _require(provenance.get("parent_source_id") == parent_source_id
+             and provenance.get("split_signature") == split.signature
+             and provenance.get("row_positions_sha256") == record["row_positions_sha256"])
+    return True

@@ -13,7 +13,7 @@ import sys
 
 from .appcontainer_probe import launch_succeeded
 from .approval_store import ApprovalStore
-from .array_task_results import read_application, read_candidate, read_profile
+from .array_task_results import read_application, read_candidate, read_profile, verify_test_samples
 from .array_task_transport import code_manifest, run_array_worker
 from .array_task_worker import OUTPUTS, POLICY_VERSION, STAGES
 from .artifacts import MARKER_NAME, _root, check_artifacts
@@ -198,6 +198,14 @@ class ArrayTaskTool:
 
         return read_application(folder, self.arguments, self.parent()[1])
 
+    def _source_checked(self, folder):
+        """적용 단계 커밋 전 검증: Test 원본 묶음을 승인된 입력 복사본의 확정 Test 위치 원본과 값으로 대조한다."""
+        if self.stage != "apply_preparation":
+            return True
+
+        return verify_test_samples(folder, self.arguments, self.parent()[1]["assignment"],
+                                   Path(self.config["snapshot_directory"]), self.snapshot)
+
     def execute(self, output, arguments):
         self._check_arguments(arguments)
 
@@ -234,7 +242,8 @@ class ArrayTaskTool:
 
         reply = WorkerResult.from_json(_read_file(reply_path, 65536).decode("utf-8"))
 
-        if not reply.matches(request) or reply.status != "succeeded" or reply.artifact_refs != (name,) or self._read(staged / name) is None:
+        if (not reply.matches(request) or reply.status != "succeeded" or reply.artifact_refs != (name,) or self._read(staged / name) is None
+                or not self._source_checked(staged / name)):
             return ToolResult("blocked_input", errors=("WORKER_INPUT_BLOCKED",))
 
         if self.cancel.is_set():
@@ -261,7 +270,8 @@ class ArrayTaskTool:
             return False
 
         result = self._read(output / name)
-        return result is not None and result == self._read(Path(request.output_directory) / name)
+        return (result is not None and result == self._read(Path(request.output_directory) / name)
+                and self._source_checked(output / name))
 
     def registered_tool(self):
         return RegisteredTool(STAGES[self.stage], self.execute, self.validate, requires_approval=True)

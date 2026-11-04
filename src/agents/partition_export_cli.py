@@ -21,8 +21,8 @@ from .input_snapshot import SNAPSHOT_VERSION, Snapshot
 from .isolated_eda import _read_file
 from .isolated_eda_cli import cancel
 from .partition_export import PartitionExportTool
-from .partition_export_contract import PartitionExportContract, POLICY_VERSION
-from .partition_input_contract import bind_partition_input
+from .partition_export_contract import PartitionExportContract, POLICY_VERSION, OUTPUT_PARTITIONS
+from .partition_input_contract import bind_partition_input, bind_test_partition
 from .split_evidence import read_confirmed_split, read_committed_artifact, read_metadata
 from .state import LocalStateStore
 from .worker_contract import WorkerLimits, _decode
@@ -109,7 +109,7 @@ def create(name, split_run, split_scope, snapshot_directory, profile_path, limit
     ApprovalStore(directory / "approvals.sqlite3")
     append_event(directory / "events.jsonl", "run_created", "RUN_CREATED", stage=state.current_stage, revision=state.revision)
 
-    return {"status": "created", "run_dir": str(directory), "worker_started": False, "partitions": ["train", "validation"]}
+    return {"status": "created", "run_dir": str(directory), "worker_started": False, "partitions": list(OUTPUT_PARTITIONS)}
 
 
 def create_from_tabular(name, split_run, source, limits, max_partition_bytes, *, confirmed=False):
@@ -147,7 +147,7 @@ def create_from_tabular(name, split_run, source, limits, max_partition_bytes, *,
     (directory / "selection.json").write_text(payload, encoding="utf-8")
     ApprovalStore(directory / "approvals.sqlite3")
     append_event(directory / "events.jsonl", "run_created", "RUN_CREATED", stage=state.current_stage, revision=state.revision)
-    return {"status": "created", "run_dir": str(directory), "worker_started": False, "partitions": ["train", "validation"]}
+    return {"status": "created", "run_dir": str(directory), "worker_started": False, "partitions": list(OUTPUT_PARTITIONS)}
 
 
 def open_run(name):
@@ -183,7 +183,7 @@ def open_run(name):
 
 
 def approve(tool):
-    """구간·상한·Test 읽기 범위를 표시하고 대화형 확인 후 정확한 작업 승인만 발급한다."""
+    """구간·상한·Test 출력 범위를 표시하고 대화형 확인 후 정확한 작업 승인만 발급한다."""
     if not os.isatty(0):
         raise ValueError("승인은 대화형 관리자 터미널에서 진행하세요.")
 
@@ -196,13 +196,14 @@ def approve(tool):
     tool._check_arguments(tool.arguments)
     scope = manager.scope_for("ingest")
     token = "EXPORT-" + secrets.token_hex(4).upper()
+    from .tabular_worker_input import EXPORT_POLICY
     print(json.dumps({
-        "partitions": ["train", "validation"], "split_evidence_id": tool.contract.split.signature,
-        "snapshot_bytes": (tool.contract.source.source.bundle.size_bytes if tool.plan.policy_version == "partition_export_v2" else tool.contract.source.snapshot.size_bytes),
+        "partitions": list(OUTPUT_PARTITIONS), "split_evidence_id": tool.contract.split.signature,
+        "snapshot_bytes": (tool.contract.source.source.bundle.size_bytes if tool.plan.policy_version == EXPORT_POLICY else tool.contract.source.snapshot.size_bytes),
         "max_partition_bytes": tool.contract.max_partition_bytes, "limits": asdict(tool.limits),
         "lifetime_minutes": 30,
-        "effect": "새 AppContainer+Job에서 확정 행만 내보내고 부모 검증 후 커밋",
-        "notice": "원본 전체를 순회하여 Test 배정 행도 읽습니다. Test 출력·통계 산출·대치·스케일링·모델 학습·LLM 전송은 하지 않습니다.",
+        "effect": "새 AppContainer+Job에서 확정 행만 내보내고 부모 검증(Test는 원본 값 대조) 후 커밋",
+        "notice": "Test 배정 행은 원래 값 그대로 test/에 기록합니다. Test로 통계 산출·대치·스케일링·모델 학습·LLM 전송은 하지 않습니다.",
     }, ensure_ascii=False, indent=2))
 
     if input(f"승인하려면 {token} 를 입력하세요: ") != token:
@@ -224,7 +225,7 @@ def approve(tool):
 
 
 def status(tool):
-    """완료 이력과 구간 입력 계약을 재검증한다. 데이터 내용은 콘솔에 출력하지 않는다."""
+    """완료 이력과 구간 입력 계약(Test는 읽기 결합)을 재검증한다. 데이터 내용은 콘솔에 출력하지 않는다."""
     state = tool.states.load()
     result = {"status": state.status, "stage": state.current_stage, "cancel_requested": tool.cancel.is_set()}
 
@@ -235,8 +236,9 @@ def status(tool):
         if not tool.validate(export.directory, tool.arguments):
             raise ValueError("완료 파일 또는 worker 운송 증거가 현재 계약과 다릅니다.")
 
+        from .tabular_worker_input import EXPORT_POLICY
         for name in ("train", "validation"):
-            if tool.plan.policy_version == "partition_export_v2":
+            if tool.plan.policy_version == EXPORT_POLICY:
                 from .tabular_source_contract import TabularPartitionInputContract
                 from src.preprocessing.tabular_bundle import BundleRef
                 receipt = read_metadata(export.directory / "partition_exports.json")
@@ -246,13 +248,15 @@ def status(tool):
             else:
                 bind_partition_input(tool.contract.split, export, name, tool.contract.source.profile.roles).check()
 
+        # Test는 후보 입력 계약이 아니라 전달용 읽기 결합으로만 확인한다(값 대조는 위 validate가 수행).
+        bind_test_partition(tool.contract.split, export, tool.contract.source.profile.roles)
         result.update(partition_contracts="passed", local_result_directory=str(export.directory))
 
     return result
 
 
 def main():
-    parser = argparse.ArgumentParser(description="확정 분할의 승인 기반 Train·Validation 내보내기")
+    parser = argparse.ArgumentParser(description="확정 분할의 승인 기반 Train·Validation·Test(원본 그대로) 내보내기")
     commands = parser.add_subparsers(dest="command", required=True)
 
     for command in ("create", "next", "approve", "status", "cancel"):

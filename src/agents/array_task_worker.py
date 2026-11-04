@@ -2,6 +2,7 @@
 
 부모가 승인 소비 후 복사한 작업 입력만 읽는다. 원본 폴더·승인 DB·다른 작업은 보지 않는다. 계산은
 src.preprocessing.array_dataset이 하고, 이 모듈은 고정 경로·설정·snapshot 대조와 결과 파일 쓰기만 맡는다.
+적용 단계는 Train·Validation 변환 결과와 별도로 확정 Test 표본의 원본 슬라이스(원래 dtype·축 순서)를 test/에 저장한다.
 """
 
 from pathlib import Path
@@ -10,8 +11,45 @@ import sys
 
 STAGES = {"audit": "run_audit", "derive_preparation": "derive_preparation", "apply_preparation": "apply_preparation"}
 OUTPUTS = {"audit": "profile", "derive_preparation": "candidate", "apply_preparation": "prepared"}
-POLICY_VERSION = "array_task_v1"
+# v2부터 적용 결과에 Test 원본(test/test.npz)을 포함한다. 이전 v1 승인·설정은 이 worker에서 실행되지 않는다.
+POLICY_VERSION = "array_task_v2"
 MAX_RECORD_BYTES = 64 * 1024 * 1024
+# Test 원본 묶음의 멤버 이름과 매핑 역할. 매핑하지 않은 역할은 멤버를 만들지 않는다.
+TEST_MEMBERS = ("samples", "label", "group", "sample_id")
+README = """# 배열 전처리 결과 묶음
+
+Train 표본에서 산출한 채널 기준(preprocessor.json)을 Train·Validation 표본에 적용해 float32 배열로 저장했습니다.
+확정 분할의 Test 표본은 변환하지 않고 원래 dtype·축 순서·값 그대로 test/test.npz에 따로 넣었습니다.
+Test로 기준을 산출하거나 평가하지 않았습니다. 원본 입력 파일·승인 기록·pickle·모델은 포함하지 않습니다.
+
+## 파일
+
+- train_samples.npy, validation_samples.npy: 변환한 표본(float32, 입력과 같은 축 순서).
+- train_meta.json, validation_meta.json: 표본 배열과 같은 순서의 원래 위치·표본 ID·라벨·그룹.
+- test/test.npz: Test 원본 표본(samples)과 매핑한 라벨(label)·그룹(group)·표본 ID(sample_id) 배열. 원래 dtype이며 변환하지 않았습니다.
+- test/test_meta.json: Test 표본의 원래 위치·표본 ID·라벨·그룹과 멤버별 dtype·shape. transformed=false, fit_used=false.
+- preprocessor.json: Train 채널 기준(대치값·clip 경계·center·scale).
+- application.json: 적용 기록(구간별 실측 영향 합계와 Test 원본 제공 사실).
+
+## 읽기
+
+```python
+import json
+from pathlib import Path
+import numpy as np
+
+folder = Path("결과_묶음_폴더")
+X_train = np.load(folder / "train_samples.npy", allow_pickle=False)
+train_meta = json.loads((folder / "train_meta.json").read_text(encoding="utf-8"))
+with np.load(folder / "test/test.npz", allow_pickle=False) as archive:
+    X_test = archive["samples"]
+test_meta = json.loads((folder / "test/test_meta.json").read_text(encoding="utf-8"))
+assert len(X_test) == len(test_meta["positions"])
+```
+
+Test 표본을 모델에 넣으려면 preprocessor.json의 Train 기준을 같은 방식으로 적용해야 합니다. 이 묶음은 Test에 적용하지 않았습니다.
+이 묶음에는 실제 표본·라벨·식별자가 포함됩니다. 로컬 데이터로 관리하고 LLM·외부 추적 서비스·Git에 보내지 마세요.
+"""
 
 
 def _diagnostic(root, stage, code, detail=None):
@@ -74,6 +112,39 @@ def _split_ids(path, headers, mapping, count):
 
     return (labels, None if groups is None else [meta_text(value) for value in groups],
             [meta_text(value) for value in ids] if ids is not None else [str(index) for index in range(count)])
+
+
+def _meta(positions, labels, groups, ids, missing):
+    """구간 표본 메타데이터. 표본 배열과 같은 순서의 원래 위치·표본 ID·라벨·그룹이다(부모 검증도 같은 규칙을 쓴다)."""
+    return {"positions": positions, "sample_id": [ids[position] for position in positions],
+            "label": None if labels is None else [None if missing[position] else labels[position].item() for position in positions],
+            "group": None if groups is None else [groups[position] for position in positions]}
+
+
+def test_members(path, headers, mapping, positions):
+    """Test 원본 슬라이스: 매핑한 배열을 원래 dtype·축 순서 그대로 확정 Test 위치만 고른다. 변환·채널 이동은 하지 않는다."""
+    from src.preprocessing.array_dataset import load_array
+
+    return {member: load_array(path, mapping[member], headers[mapping[member]])[positions]
+            for member in TEST_MEMBERS if mapping[member] is not None}
+
+
+def _write_test(path, packet, positions, meta, folder):
+    """Test 원본 묶음과 메타데이터를 쓴다. 기준 산출·변환 경로와 분리돼 있으며 Test 값으로 계산하지 않는다."""
+    import numpy as np
+
+    headers, mapping = packet["headers"], packet["mapping"]
+    members = test_members(path, headers, mapping, positions)
+    (folder / "test").mkdir()
+
+    # 비압축 저장(np.savez)·pickle 없음. 부모가 멤버 집합·dtype·shape·바이트를 원본 슬라이스와 대조한다.
+    with (folder / "test" / "test.npz").open("xb") as stream:
+        np.savez(stream, **members)
+
+    _write_json(folder / "test" / "test_meta.json", dict(
+        meta, version="array_test_meta_v1", source_keys={member: mapping[member] for member in TEST_MEMBERS},
+        dtype={name: value.dtype.str for name, value in members.items()},
+        shape={name: list(value.shape) for name, value in members.items()}, transformed=False, fit_used=False))
 
 
 def _prepare(path, packet, output):
@@ -148,7 +219,7 @@ def _prepare(path, packet, output):
 
 
 def _apply(path, packet, inputs, output):
-    """검증된 분할·기준으로 Train·Validation만 변환한다. Test는 읽지도 쓰지도 않는다."""
+    """검증된 분할·기준으로 Train·Validation만 변환한다. Test는 변환하지 않고 원본 슬라이스만 별도로 저장한다."""
     import numpy as np
 
     from src.preprocessing.array_dataset import (apply_state, channel_first, check_mapping, impact_totals, load_array,
@@ -171,15 +242,20 @@ def _apply(path, packet, inputs, output):
         with (folder / f"{name}_samples.npy").open("xb") as stream:
             np.save(stream, np.ascontiguousarray(restore_layout(transformed, mapping["channel_axis"])), allow_pickle=False)
 
-        _write_json(folder / f"{name}_meta.json", {
-            "positions": positions, "sample_id": [ids[position] for position in positions],
-            "label": None if labels is None else [None if missing[position] else labels[position].item() for position in positions],
-            "group": None if groups is None else [groups[position] for position in positions]})
+        _write_json(folder / f"{name}_meta.json", _meta(positions, labels, groups, ids, missing))
         impact[name] = impact_totals(items)
 
+    test = assignment["partitions"]["test"]
+    _write_test(path, packet, test, _meta(test, labels, groups, ids, missing), folder)
+
+    with (folder / "README.md").open("xb") as stream:
+        stream.write(README.encode("utf-8"))
+
+    # test_used=false는 '기준 산출·적용에 Test를 쓰지 않음'이다. Test 원본 제공 사실은 test_output에 따로 적는다.
     _write_json(folder / "preprocessor.json", state)
-    _write_json(folder / "application.json", {"version": "array_application_v1", "binding": packet, "impact": impact,
-                                               "transformed": True, "refit": False, "test_used": False, "model_trained": False})
+    _write_json(folder / "application.json", {"version": "array_application_v2", "binding": packet, "impact": impact,
+                                               "transformed": True, "refit": False, "test_used": False, "model_trained": False,
+                                               "test_output": {"samples": len(test), "transformed": False, "fit_used": False}})
 
 
 def _profile(path, packet, output):

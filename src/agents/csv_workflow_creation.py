@@ -61,9 +61,9 @@ def typed_run(tool):
     if version in ("preparation_candidate_v1", "preparation_apply_v1"):
         return False
     policy = tool.plan.policy_version
-    if policy in ("tabular_split_v2", "partition_export_v2"):
+    if policy in ("tabular_split_v2", "partition_export_v2", "partition_export_v4"):
         return True
-    if policy in (split_cli.POLICY_VERSION, export_cli.POLICY_VERSION):
+    if policy in (split_cli.POLICY_VERSION, export_cli.POLICY_VERSION, "partition_export_v1"):
         return False
     raise ValueError("작업 버전을 확인할 수 없는 실행입니다.")
 

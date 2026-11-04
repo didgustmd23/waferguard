@@ -46,9 +46,13 @@ STEPS = (("split", "csv_split_review", "C"), ("export", "csv_partition_export", 
 # 전처리 적용은 후보 작업과 같은 내부 작업 이름을 쓴다.
 RUN_ALIAS = {"apply": "candidate"}
 REVIEW_STEP = "candidate"
-STEP_LABELS = {"split": "분할 검토·확정", "export": "개발 구간 내보내기", "candidate": "Train 기준 전처리 후보",
+STEP_LABELS = {"split": "분할 검토·확정", "export": "확정 구간 내보내기(Test 원본 포함)", "candidate": "Train 기준 전처리 후보",
                "apply": "전처리 적용", "handoff": "로컬 전달 묶음"}
 ALLOWED = tuple((module_id, "1.0.0") for module_id in CSV_IDS)
+# 결정 C·D 동의·실행 대조값. 확정 Test 행을 변환 없이 내보내고 전달 묶음 test/에 넣는다는 범위를 고정한다.
+TEST_OUTPUT = "verbatim_test_v1"
+TEST_DELIVERED = "Test 구간: 확정 배정 행을 변환 없이 원래 값으로 test/에 제공했습니다. 기준 산출·변환에는 쓰지 않았습니다."
+TEST_LEGACY = "Test 구간에는 변환을 적용하지 않았습니다. 이 전달 묶음에는 Test 파일이 없습니다(이전 형식)."
 TRANSFER_SCOPE = "goal_text_column_names_and_aggregates_without_rows_or_individual_values"
 # 실험적 검색 근거(Graph RAG, 기본 OFF)의 표형 프로필. 프로필이 없는 유형은 ON을 고를 수 없다.
 RAG_PROFILE = rag_tabular
@@ -428,27 +432,30 @@ def consent_c_content(record):
     return {"profile_signature": record["confirmed"]["profile_signature"], "preparation": plan["preparation"],
             "split": plan["split"], "csv_code_id": csv_code_id(), "binding_code_id": binding_code_id(),
             # 분할 EDA의 사람 검토 단계도 이 동의로 승인한다(화면 동의 문구에 명시).
-            "delegated_reviews": ["review_eda"]}
+            "delegated_reviews": ["review_eda"], "test_output": TEST_OUTPUT}
 
 
 def consent_c_text():
-    return ("동의 범위(결정 C): 확인한 역할·처리안으로 품질 검사 → 분할 EDA → EDA 검토 → 분할 제안·확정 → 개발 구간 내보내기 → "
-            "Train 기준 전처리 후보 산출까지 자동 진행합니다. 분할 EDA의 사람 검토 단계를 포함해 각 단계의 1회 승인은 이 범위에서 "
-            "위임 발급합니다. EDA 보고서는 최종 결과에서 볼 수 있습니다. 실제 적용은 후보를 본 뒤 따로 확인합니다.")
+    return ("동의 범위(결정 C): 확인한 역할·처리안으로 품질 검사 → 분할 EDA → EDA 검토 → 분할 제안·확정 → 확정 Train·Validation·Test "
+            "내보내기(Test는 원래 값 그대로 별도 test/ 자료로 두고 기준 산출·변환에 쓰지 않음) → Train 기준 전처리 후보 산출까지 "
+            "자동 진행합니다. 분할 EDA의 사람 검토 단계를 포함해 각 단계의 1회 승인은 이 범위에서 위임 발급합니다. EDA 보고서는 "
+            "최종 결과에서 볼 수 있습니다. 실제 적용은 후보를 본 뒤 따로 확인합니다.")
 
 
 def consent_d_content(record):
-    return {"candidate_signature": review_signature(record), "csv_code_id": csv_code_id(), "binding_code_id": binding_code_id()}
+    return {"candidate_signature": review_signature(record), "csv_code_id": csv_code_id(), "binding_code_id": binding_code_id(),
+            "test_output": TEST_OUTPUT}
 
 
 def consent_d_text():
-    return ("Train 구간에서 산출한 전처리 후보입니다. 적용하면 같은 기준으로 Train·Validation 구간의 새 특징 파일을 만듭니다. "
-            "Test 구간에는 적용하지 않고 기준을 다시 산출하지 않습니다. 원본·기존 snapshot은 변경하지 않습니다.")
+    return ("Train 구간에서 산출한 전처리 후보입니다. 적용하면 같은 기준으로 Train·Validation 구간의 새 특징 파일을 만들고, "
+            "확정 Test 행은 변환하지 않은 원래 값으로 전달 묶음 test/에 함께 넣습니다. Test로 기준을 산출하거나 평가하지 않고 "
+            "Test에는 기준을 적용하지 않습니다. 원본·기존 snapshot은 변경하지 않습니다.")
 
 
 def expected(record, decision):
-    """위임 발급 직전 동의 내용과 같아야 하는 현재 코드 지문·후보 서명."""
-    values = {"csv_code_id": csv_code_id(), "binding_code_id": binding_code_id()}
+    """위임 발급 직전 동의 내용과 같아야 하는 현재 코드 지문·후보 서명·Test 출력 범위."""
+    values = {"csv_code_id": csv_code_id(), "binding_code_id": binding_code_id(), "test_output": TEST_OUTPUT}
 
     if decision == "D":
         values["candidate_signature"] = review_signature(record)
@@ -1083,8 +1090,10 @@ FILE_USES = {
     "prepared/application.md": "적용 기록 안내",
     "preprocessor.json": "Train 기준 전처리 기준(대치값·경계·범주). Test·새 데이터에 같은 기준을 적용할 때 사용",
     "feature_mapping.json": "출력 열 → 원본 컬럼 연결표",
-    "provenance.json": "출처·승인 실행 연결 기록",
+    "provenance.json": "출처·승인 실행 연결 기록(Test 내보냄·fit 미사용·변환 미적용 포함)",
     "README.md": "전달 묶음 안내",
+    "test/test.csv": "확정 Test 행의 원래 컬럼 전체(변환하지 않은 원래 문자열). 특징 파일과 열 구성이 다름. load_handoff_test로 읽기",
+    "test/test_rows.json": "Test 행의 원래 위치·컬럼 순서·분할 증거·파일 지문(transformed=false, fit_used=false)",
 }
 
 
@@ -1250,6 +1259,15 @@ def report_from_sources(record, sources):
     removed = (candidate or {}).get("removed")
     output_width = ((application or {}).get("binding") or {}).get("output_feature_count", MISSING)
     comparison = _comparison(record, features, candidate, application, partitions, expected, output_width)
+    # Test 원본 제공 여부는 검증된 전달 완료 기록(manifest)의 test/ 파일로 판단한다. 적용 기록의 test_used(적용에 Test 미사용)와 구분한다.
+    test_files = sorted(name for name in sources["files"] if name.startswith("test/"))
+    test_rows = (partitions.get("test") or {}).get("rows", MISSING)
+
+    if test_files:
+        for item in comparison:
+            if item["항목"] == "구간 행 수" and item["대상 구간"] == "test":
+                item["처리 후"] = f"변환하지 않음 (원본 {test_rows}행을 test/에 제공)"
+
     split_rules = plan["split"]
     split_rows = []
     # 구간마다 worker가 준 클래스 순서가 달라도 모든 구간을 같은 순서(train→validation→test 첫 출현 순)로 적는다.
@@ -1268,7 +1286,8 @@ def report_from_sources(record, sources):
                            "확정 비율": f"{item['ratio']:.3f}" if item and isinstance(item.get("ratio"), (int, float)) else MISSING,
                            "행 수": item["rows"] if item else MISSING,
                            "그룹 수": item["group_count"] if item and item.get("group_count") is not None else "-",
-                           "클래스": classes, "변환": "적용" if name in applied else "적용 안 함"})
+                           "클래스": classes, "변환": "적용" if name in applied else
+                           "적용 안 함 (원본 test/ 제공)" if name == "test" and test_files else "적용 안 함"})
     no_target = [] if any(role == "target" for role in plan["roles"].values()) else [
         "target(예측 대상) 없이 처리했습니다. 확정 때 사용자가 '예측 대상 없음'을 골랐습니다. 예측용이라면 이 결과를 쓰지 마세요."]
     warnings = []
@@ -1289,7 +1308,8 @@ def report_from_sources(record, sources):
             warnings.append({"구분": "미처리", "내용": f"{row['구분']} — {row['컬럼']}: {row['내용']} ({row['처리']})"})
 
     warnings += [
-        {"구분": "미처리", "내용": "Test 구간에는 변환을 적용하지 않았습니다." if application and not application.get("test_used")
+        {"구분": "미처리", "내용": TEST_DELIVERED if test_files and application and not application.get("test_used")
+                                  else TEST_LEGACY if application and not application.get("test_used")
                                   else "Test 구간 적용 여부: " + MISSING},
         {"구분": "미검증", "내용": "모델 학습·성능 평가는 하지 않았습니다. 전처리 설정이 예측 성능에 주는 영향은 확인하지 않았습니다."},
         {"구분": "미검증", "내용": "clipping 변경 값 수는 격리 worker가 센 값입니다. 부모 검증은 범위·일관성과 후보·적용 Train 합계의 "
@@ -1311,13 +1331,17 @@ def report_from_sources(record, sources):
         f"입력 {summary['row_count']}행·{summary['column_count']}컬럼에서 특징 {features}개를 골라 Train 기준으로 전처리했고, "
         f"출력 {output_width}열을 만들었습니다.",
         "적용 구간: " + (", ".join(f"{name} {applied[name]['rows']}행" for name in ("train", "validation") if name in applied) or MISSING)
-        + ". Test는 변환하지 않았습니다.",
+        + (f". Test {test_rows}행은 변환 없이 원래 값으로 test/에 제공했습니다." if test_files
+           else ". Test는 변환하지 않았습니다(이 묶음에는 Test 파일이 없습니다)."),
         f"주요 문제: 진단·품질 검사·분할 확인 지적 {len(problems)}건, 정보 손실 예상 특징 {lost}개, "
         f"Train 기준 제거 {len(removed) if removed is not None else MISSING}개.",
     ]
     usage = [
         "Train 특징 파일로 모델을 학습하고 Validation 특징 파일로 설정을 비교하세요. 행 순서는 같은 이름의 rows.json과 일치합니다.",
         "target·식별자 등 보존 컬럼은 rows.json에 있습니다. 특징 파일에는 들어 있지 않습니다.",
+        ("Test 원본은 전달 묶음 test/에 있습니다. src.agents.csv_handoff_contract.load_handoff_test(묶음 경로)로 묶음 검사 후 "
+         "원래 값과 원래 행 위치를 함께 읽으세요(README 예제)." if test_files else
+         "이 전달 묶음에는 Test 파일이 없습니다(이전 형식). Test가 필요하면 새 작업으로 다시 진행하세요."),
         "Test·새 데이터에는 preprocessor.json의 Train 기준을 그대로 적용해야 합니다. 이 작업은 Test에 적용하지 않았습니다.",
         "결과 파일은 로컬 전달 묶음 안에 있습니다. 경로는 기술 상세에서 확인하세요.",
     ]

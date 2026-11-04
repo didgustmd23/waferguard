@@ -83,11 +83,18 @@ class RestoredTimeSplitTest(TimeSplitFixture):
         export = next(Path(item["path"]) for item in task_adapters.adapter("tabular_v2").service("tabular_partition_export")
                       .results(task["steps"]["export"]["run_name"])["items"] if item["kind"] == "artifact_list" and item["label"] == "ingest")
         rows = {}
-        for name in ("train", "validation"):
+        for name in ("train", "validation", "test"):
             reference = inspect_bundle(export / name, expected=None, max_bytes=8 * 1024 * 1024)
             rows[name] = load_bundle(export / name, expected=reference)["t"].tolist()
-        # 복원한 시간 셀(2026-10-20, 2026-10-23 중 Train·Validation에 있는 값)이 내보낸 구간에 그대로 있다.
-        self.assertEqual(rows, {"train": ["2026-10-19", "2026-10-20"], "validation": ["2026-10-21", "2026-10-22"]})
+        # 복원한 시간 셀(2026-10-20, 2026-10-23)이 내보낸 구간에 그대로 있다. Test도 원래 생성 표가 아니라
+        # 확정 분할이 쓴 파생 표의 Test 행(복원한 2026-10-23 포함)이다.
+        self.assertEqual(rows, {"train": ["2026-10-19", "2026-10-20"], "validation": ["2026-10-21", "2026-10-22"],
+                                "test": ["2026-10-23", "2026-10-24"]})
+        derived_rows = load_bundle(derived.bundle_directory, expected=derived.bundle)
+        test_reference = inspect_bundle(export / "test", expected=None, max_bytes=8 * 1024 * 1024)
+        import pandas as pd
+        pd.testing.assert_frame_equal(load_bundle(export / "test", expected=test_reference),
+                                      derived_rows.iloc[list(evidence.positions("test"))])
         # 결정 D 화면에 사용 출처와 구간별 시간 범위가 보인다.
         table = next(item for item in task["candidate"]["facts"]["tables"] if item["title"] == "time 분할 구간별 시간 범위")
         self.assertTrue(table["notes"][0].startswith("입력 출처: 파생 표(시간 결측 복원 2행 적용)"))
@@ -200,6 +207,14 @@ class ZeroRowTimeSplitTest(TimeSplitFixture):
         self.assertEqual(task["consents"]["C"]["content"]["source_contract_id"], original.source_id)
         self.assertNotIn("R", task["consents"])
         self.assertEqual(task["time_restore"]["status"], "previewed")
+        # 복원 0행이면 확정 분할의 출처는 원래 생성 표이고, Test도 그 표의 Test 위치 행 그대로다.
+        _, _, evidence = _split(task["steps"]["split"]["run_name"], typed=True)
+        export = next(Path(item["path"]) for item in task_adapters.adapter("tabular_v2").service("tabular_partition_export")
+                      .results(task["steps"]["export"]["run_name"])["items"] if item["kind"] == "artifact_list" and item["label"] == "ingest")
+        test_reference = inspect_bundle(export / "test", expected=None, max_bytes=8 * 1024 * 1024)
+        import pandas as pd
+        pd.testing.assert_frame_equal(load_bundle(export / "test", expected=test_reference),
+                                      load_bundle(original.bundle_directory, expected=original.bundle).iloc[list(evidence.positions("test"))])
         task = orchestrator.approve_apply(task["task_id"], root=self.store)
         self.assertEqual(task["phase"], "completed", task.get("problem"))
         facts = task["report"]["facts"]

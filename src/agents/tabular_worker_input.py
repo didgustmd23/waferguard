@@ -12,7 +12,7 @@ from .input_snapshot import Snapshot
 
 
 SPLIT_POLICY = "tabular_split_v2"
-EXPORT_POLICY = "partition_export_v2"
+EXPORT_POLICY = "partition_export_v4"
 DIAGNOSTIC_POLICY = "tabular_diagnostic_worker_v2"
 MAX_SPLIT_ROWS = 1_000_000
 # 하위 단계가 받는 표형 출처 ID 형식. 부모 tabular_source_contract.SOURCE_ID_PATTERN과 같은 값이다(worker는 부모 모듈을 읽지 않는다).
@@ -154,7 +154,7 @@ def execute_diagnostic(request, root):
 
 
 def execute_export(request, root):
-    """확정 위치만 typed 구간으로 저장한다. Test 묶음·값 파일은 만들지 않는다."""
+    """확정 세 구간을 각각 typed 묶음으로 저장한다. Test도 같은 출처의 원래 값·자료형 그대로이며 통계·기준은 계산하지 않는다."""
     from src.preprocessing.contracts import TabularInput
     from src.preprocessing.profiles import profile_from_dict
     from src.preprocessing.split import _check_boundaries
@@ -171,8 +171,10 @@ def execute_export(request, root):
             raise ValueError("내보내기 고정 경로·작업이 다릅니다.")
         with (root / "input/export.json").open("rb") as stream:
             packet = _decode(stream.read(65537).decode("utf-8"))
-        keys = {"version", "source", "profile", "limits", "split_evidence_id", "split_file_sha256", "max_partition_bytes", "code_id"}
-        if set(packet) != keys or packet["version"] != EXPORT_POLICY or digest(packet) != request.config_id:
+        keys = {"version", "source", "profile", "limits", "split_evidence_id", "split_file_sha256", "max_partition_bytes", "code_id",
+                "output_partitions"}
+        if (set(packet) != keys or packet["version"] != EXPORT_POLICY or packet["output_partitions"] != ["train", "validation", "test"]
+                or digest(packet) != request.config_id):
             raise ValueError("내보내기 설정이 다릅니다.")
         profile = profile_from_dict(packet["profile"])
         maximum = packet["max_partition_bytes"]
@@ -206,14 +208,14 @@ def execute_export(request, root):
         records = {}
         reference = validate_source(packet["source"])
         with worker_filesystem(root):
-            for name in ("train", "validation"):
+            for name in ("train", "validation", "test"):
                 positions = partitions[name]
                 provenance = {"parent_source_id": request.source_id, "split_signature": packet["split_evidence_id"],
                               "row_positions_sha256": digest(positions)}
                 result = write_subset(root / "input/table", positions, destination / name, expected=reference,
                                       provenance=provenance, max_output_bytes=maximum)
                 records[name] = {"bundle": asdict(result), "row_positions_sha256": digest(positions)}
-        (destination / "partition_exports.json").write_text(json.dumps({"schema_version": "partition_exports_v2",
+        (destination / "partition_exports.json").write_text(json.dumps({"schema_version": "partition_exports_v4",
             "source_id": request.source_id, "split_evidence_id": packet["split_evidence_id"],
             "roles": asdict(profile.roles), "partitions": records}, ensure_ascii=False, allow_nan=False), encoding="utf-8")
         check_staged(root, packet["source"])

@@ -33,7 +33,8 @@ def saved_export_scope(directory):
     plan = ExecutionPlan(**value)
 
     if (state.status != "completed" or saved["run_id"] != state.run_id or saved["actor_id"] != state.actor_id
-            or plan.policy_version != "partition_export_v1" or selection["plan_id"] != plan.plan_id
+            # 새 v3(Test 원본 포함)와 이전 v1 완료 실행 모두 Train 후보 증거로 읽는다. 구간 목록은 입력 계약이 정책으로 정한다.
+            or plan.policy_version not in ("partition_export_v1", "partition_export_v3") or selection["plan_id"] != plan.plan_id
             or tuple((step.stage, step.action_id) for step in plan.steps) != (("preflight", "run_preflight"), ("ingest", "run_ingest"))):
         raise ValueError("완료·고정된 내보내기 실행 계획과 상태가 다릅니다.")
 

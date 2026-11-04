@@ -151,7 +151,7 @@ class UiSaveAppTest(unittest.TestCase):
                                   proposal_root=root / "proposals")
 
             with patch("src.ui.dialogue_view.UiDialogue", side_effect=factory):
-                app = AppTest.from_file(str(ROOT / "src/ui/app.py")).run()
+                app = AppTest.from_file(str(ROOT / "tests/agents/legacy_llm_menu_app.py")).run()
                 app.checkbox(key="ui_show_advanced_tools").check().run()
                 app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                 app.selectbox(key="ui_source_mode_widget").set_value("데이터 없이 제안만 검토").run()

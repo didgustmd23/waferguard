@@ -135,19 +135,25 @@ class TabularSplitExportTest(unittest.TestCase):
         self.assertEqual(self.drive(exported, export_manager).status, "completed")
         task = export_manager.approvals.get_task(export_manager.scope_for("ingest"))
         output = export_manager._output(task)
-        self.assertEqual({p.name for p in output.iterdir()}, {"train", "validation", "partition_exports.json", "AGENT_COMPLETE.json"})
+        self.assertEqual({p.name for p in output.iterdir()}, {"train", "validation", "test", "partition_exports.json", "AGENT_COMPLETE.json"})
         receipt = json.loads((output / "partition_exports.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["schema_version"], "partition_exports_v4")
         from src.agents.split_evidence import read_committed_artifact
         from src.preprocessing.tabular_bundle import BundleRef
-        for name in ("train", "validation"):
+        export = read_committed_artifact(exported.states.directory, export_manager.scope_for("ingest"))
+        for name in ("train", "validation", "test"):
             reference = BundleRef.from_dict(receipt["partitions"][name]["bundle"])
             restored = load_bundle(output / name, expected=reference)
             pd.testing.assert_frame_equal(restored, self.frame.iloc[list(split.positions(name))])
-            contract = TabularPartitionInputContract(split, read_committed_artifact(exported.states.directory, export_manager.scope_for("ingest")),
-                                                     name, reference, json.dumps(asdict(self.profile.roles)), self.source.source_id)
+        for name in ("train", "validation"):
+            reference = BundleRef.from_dict(receipt["partitions"][name]["bundle"])
+            contract = TabularPartitionInputContract(split, export, name, reference, json.dumps(asdict(self.profile.roles)), self.source.source_id)
             self.assertTrue(contract.check())
+        # Test는 후보·적용 입력 계약으로 열 수 없다.
+        with self.assertRaises(ValueError):
+            TabularPartitionInputContract(split, export, "test", BundleRef.from_dict(receipt["partitions"]["test"]["bundle"]),
+                                          json.dumps(asdict(self.profile.roles)), self.source.source_id)
         self.assertEqual(Path(self.source.snapshot_directory, "input.bin").read_bytes(), original)
-        self.assertFalse((output / "test").exists())
         self.assertEqual(export_cli.status(exported)["partition_contracts"], "passed")
 
     def test_diagnostic_uses_fixed_plan_and_schema_bound_parent_check(self):
@@ -300,6 +306,65 @@ class TabularSplitExportTest(unittest.TestCase):
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         receipt["partitions"]["train"]["row_positions_sha256"] = "0" * 64
         receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertIsNone(read_partition_export(output, tool.contract, committed=True))
+
+    def export_typed(self, name="typed_export"):
+        self.split()
+        export_cli.create_from_tabular(name, "typed", self.source, self.limits, 65536, confirmed=True)
+        tool = export_cli.open_run(name)
+        manager = export_cli.executor(tool)
+        self.assertEqual(self.drive(tool, manager).status, "completed")
+        return tool, manager, manager._output(manager.approvals.get_task(manager.scope_for("ingest")))
+
+    def test_typed_test_partition_round_trips_nullable_large_id_and_time_types(self):
+        """bool·nullable 정수·큰 정수 ID·앞자리 0 문자열 ID·비기본 인덱스·시각 컬럼이 Test 묶음에서 그대로 복원된다."""
+        count = 60
+        self.frame = pd.DataFrame({
+            "x": [float(i) for i in range(count)], "label": [True, False] * (count // 2),
+            "flag": pd.array([True, None, False] * (count // 3), dtype="boolean"),
+            "n": pd.array([i if i % 7 else None for i in range(count)], dtype="Int64"),
+            "big": pd.Series([2**63 + i for i in range(count)], dtype="uint64"),
+            "id": [f"{i:04d}" for i in range(count)],
+            "when": pd.to_datetime([f"2026-10-{1 + i % 28:02d} 12:00:00" for i in range(count)]).astype("datetime64[s]"),
+        }, index=pd.Index([f"r{i:03d}" for i in range(count)], name="row_key"))
+        self.source = self.make_source(self.frame, "typed_types")
+        # 역할이 없는 컬럼도 구간 파일에 그대로 실린다. 식별자 역할 품질 규칙과 무관하게 자료형 보존만 확인한다.
+        self.profile = replace(self.profile, roles=ColumnRoles(numeric=("x",), target="label"))
+        tool, manager, output = self.export_typed()
+        split = tool.contract.split
+        receipt = json.loads((output / "partition_exports.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["schema_version"], "partition_exports_v4")
+        from src.preprocessing.tabular_bundle import BundleRef
+        seen = []
+        for name in ("train", "validation", "test"):
+            restored = load_bundle(output / name, expected=BundleRef.from_dict(receipt["partitions"][name]["bundle"]))
+            pd.testing.assert_frame_equal(restored, self.frame.iloc[list(split.positions(name))])
+            seen += list(split.positions(name))
+        self.assertEqual(sorted(seen), list(range(count)))
+        from src.agents.partition_export_results import read_partition_export
+        self.assertIsNotNone(read_partition_export(output, tool.contract, committed=True, against_source=True))
+
+    def test_parent_rejects_typed_test_from_another_source_after_rehash(self):
+        """다른 출처 묶음에서 같은 위치·계보 선언으로 만든 Test는 구조·해시 검사를 통과해도 출처 값 대조에서 거부한다."""
+        from src.agents.partition_export_results import read_partition_export
+        from src.preprocessing.tabular_bundle import write_subset
+        tool, manager, output = self.export_typed()
+        other = self.make_source(self.frame.assign(x=self.frame["x"] + 100), "other_values")
+        receipt_path = output / "partition_exports.json"
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        positions = list(tool.contract.split.positions("test"))
+        provenance = {"parent_source_id": self.source.source_id, "split_signature": tool.contract.split.signature,
+                      "row_positions_sha256": receipt["partitions"]["test"]["row_positions_sha256"]}
+        forged = self.root / "forged_test"
+        reference = write_subset(other.bundle_directory, positions, forged, expected=other.bundle, provenance=provenance,
+                                 max_output_bytes=65536)
+        shutil.rmtree(output / "test")
+        shutil.copytree(forged, output / "test")
+        receipt["partitions"]["test"]["bundle"] = asdict(reference)
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertIsNotNone(read_partition_export(output, tool.contract, committed=True))
+        self.assertIsNone(read_partition_export(output, tool.contract, committed=True, against_source=True))
+        shutil.rmtree(output / "test")
         self.assertIsNone(read_partition_export(output, tool.contract, committed=True))
 
     def test_worker_copy_lists_include_typed_reader_but_not_parent_approval_modules(self):
