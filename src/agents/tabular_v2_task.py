@@ -566,7 +566,8 @@ def consent_c_content(record):
             "split": plan["split"], "time": time, "time_signature": signature(time),
             "source_contract_id": _run_source(record).source_id, "input_source_contract_id": _source(record).source_id,
             "time_source": _time_source(record),
-            "tabular_code_id": tabular_code_id(), "binding_code_id": binding_code_id(), "delegated_reviews": ["review_eda"]}
+            "tabular_code_id": tabular_code_id(), "binding_code_id": binding_code_id(), "delegated_reviews": ["review_eda"],
+            "test_output": shared.TEST_OUTPUT}
 
 
 def consent_c_text():
@@ -575,7 +576,8 @@ def consent_c_text():
 
 def consent_d_content(record):
     return {"candidate_signature": review_signature(record), "source_contract_id": _run_source(record).source_id,
-            "time_source": _time_source(record), "tabular_code_id": tabular_code_id(), "binding_code_id": binding_code_id()}
+            "time_source": _time_source(record), "tabular_code_id": tabular_code_id(), "binding_code_id": binding_code_id(),
+            "test_output": shared.TEST_OUTPUT}
 
 
 def consent_d_text():
@@ -583,9 +585,10 @@ def consent_d_text():
 
 
 def expected(record, decision):
-    """위임 발급 직전 동의 내용과 같아야 하는 현재 코드 지문·출처·후보 서명."""
+    """위임 발급 직전 동의 내용과 같아야 하는 현재 코드 지문·출처·후보 서명·Test 출력 범위."""
     values = {"tabular_code_id": tabular_code_id(), "binding_code_id": binding_code_id(),
-              "source_contract_id": _run_source(record).source_id, "time_source": _time_source(record)}
+              "source_contract_id": _run_source(record).source_id, "time_source": _time_source(record),
+              "test_output": shared.TEST_OUTPUT}
 
     if decision == "D":
         values["candidate_signature"] = review_signature(record)
@@ -878,6 +881,12 @@ FILE_USES = dict(shared.FILE_USES, **{
     "prepared/train_rows.json": "Train 행 위치와 target·식별자 등 보존 컬럼(원래 자료형 보존). load_handoff_partition으로 읽기",
     "prepared/validation_rows.json": "Validation 행 위치와 보존 컬럼(원래 자료형 보존). load_handoff_partition으로 읽기",
     "README.md": "전달 묶음 안내와 자료형 보존 읽기 예제",
+    "test/test_rows.json": "Test 행의 원래 위치·컬럼 순서·분할 증거·typed 묶음 지문(transformed=false, fit_used=false)",
+    "test/table/data.jsonl": "확정 Test 행의 원래 컬럼 전체(변환하지 않은 원래 값·자료형). load_handoff_test로 읽기",
+    "test/table/schema.json": "Test typed 묶음의 컬럼·자료형·인덱스 스키마",
+    "test/table/provenance.json": "Test typed 묶음의 출처·확정 분할·행 위치 해시",
+    "test/table/manifest.json": "Test typed 묶음 파일 지문",
+    "test/table/SUCCESS.json": "Test typed 묶음 완료 표식",
 })
 
 

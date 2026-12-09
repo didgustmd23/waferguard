@@ -36,6 +36,10 @@ def render_results():
     render_execution_results(st)
 
 
+# 고급 도구 메뉴의 작업 도구. 기존 'LLM 제안' 단계 화면은 메뉴에서 숨겼다(통합 작업 내부의 LLM 권장안은 그대로다).
+WORKFLOW_MODES = ("통합 작업", "등록 모듈")
+
+
 def main():
     st.set_page_config(page_title="WaferGuard 전처리 작업실", page_icon="🧩", layout="wide")
 
@@ -58,23 +62,24 @@ def main():
     task_submit.reconcile(st)
     locked = task_submit.locked(st)
 
+    # 숨긴 화면 값(과거 세션의 'LLM 제안' 등)은 위젯을 만들기 전에 통합 작업으로 정규화한다. 잠금·고급 표시 여부와 무관하다.
+    # 그 화면의 초안·작업 연결·승인 기록은 삭제하지 않는다.
+    if st.session_state.get("ui_workflow_mode") not in WORKFLOW_MODES:
+        st.session_state["ui_workflow_mode"] = "통합 작업"
+
     with st.sidebar:
         advanced = st.checkbox("고급 도구 표시", key="ui_show_advanced_tools", disabled=locked,
-                               help="기존 LLM 제안과 등록 모듈의 단계별 실행 화면을 표시합니다. 표시 변경만으로 작업·승인·모델 호출은 발생하지 않습니다.")
+                               help="등록 모듈의 단계별 실행 화면을 표시합니다. 통합 작업 안의 LLM 권장안·질문은 그대로 사용합니다. "
+                                    "표시 변경만으로 작업·승인·모델 호출은 발생하지 않습니다.")
         if advanced:
-            if "ui_workflow_mode" not in st.session_state:
-                st.session_state["ui_workflow_mode"] = "통합 작업"
-            st.selectbox("작업 도구", ("통합 작업", "LLM 제안", "등록 모듈"), key="ui_workflow_mode", disabled=locked,
-                         help="통합 작업을 기본으로 사용하세요. LLM 제안과 등록 모듈은 기존 단계별 실행을 위한 고급 도구입니다.")
+            st.selectbox("작업 도구", WORKFLOW_MODES, key="ui_workflow_mode", disabled=locked,
+                         help="통합 작업을 기본으로 사용하세요. 등록 모듈은 기존 단계별 실행을 위한 고급 도구입니다.")
         else:
             # 이전 세션의 고급 화면 선택이 남아 있어도 기본 화면에서는 실행 경로를 노출하지 않는다.
             # 각 화면의 초안·작업 연결·승인은 삭제하지 않는다.
             st.session_state["ui_workflow_mode"] = "통합 작업"
         if st.session_state.get("ui_workflow_mode") == "통합 작업":
             st.radio("화면", ("작업", "설정"), key="ui_task_screen", horizontal=True, disabled=locked)
-        if st.session_state.get("ui_workflow_mode", "LLM 제안") == "LLM 제안":
-            st.selectbox("제안 범위", ("품질·EDA", "CSV 분할·전처리"), key="ui_proposal_scope",
-                         help="CSV 실행안도 같은 5단계를 사용합니다. 작업 준비와 각 실행 승인은 별도입니다.")
 
     if st.session_state.get("ui_workflow_mode") == "통합 작업":
         # 통합 작업은 단계 메뉴 대신 요청·진행·결정·결과 네 영역만 보여 준다.

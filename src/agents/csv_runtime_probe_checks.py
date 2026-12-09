@@ -73,7 +73,9 @@ def verify_outputs(root, outputs):
         "export_validation_matches": _rows(exports / "validation/input.bin") == [raw[0]] + [raw[index + 1] for index in partitions["validation"]],
         "candidate_train_state_matches": saved["state"] == state,
         "application_no_refit_or_test": application.get("refit") is False and application.get("test_used") is False and application.get("model_trained") is False,
-        "no_test_outputs": not (exports / "test").exists() and not (prepared / "test_features.csv").exists(),
+        # Test는 원래 문자열 그대로 내보내고(값 대조), 적용 단계에서는 변환 결과를 만들지 않는다.
+        "export_test_matches": _rows(exports / "test/input.bin") == [raw[0]] + [raw[index + 1] for index in partitions["test"]],
+        "no_test_transformed_outputs": not (prepared / "test_features.csv").exists() and not (prepared / "test_rows.json").exists(),
     }
     for name in ("train", "validation"):
         actual = pd.read_csv(BytesIO(_read_file(prepared / (name + "_features.csv"), MAXIMUM)))

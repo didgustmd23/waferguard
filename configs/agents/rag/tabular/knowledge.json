@@ -1509,7 +1509,7 @@
    "title": "제품 후보는 Train에서만 기준 산출",
    "kind": "product_constraint",
    "support": "supported",
-   "body": "제품 후보 단계 worker는 Train만 받아 제거 목록·대치값·스케일·범주·구간 경계를 산출하고 Validation에서 fit하지 않는다. 적용 단계는 검증한 저장 기준을 바꾸지 않고 Train·Validation에 적용한다. Test payload는 내보내거나 전처리에 쓰지 않는다.",
+   "body": "제품 후보 단계 worker는 Train만 받아 제거 목록·대치값·스케일·범주·구간 경계를 산출하고 Validation에서 fit하지 않는다. 적용 단계는 검증한 저장 기준을 바꾸지 않고 Train·Validation에 적용한다. Test는 확정 배정 행을 변환 없이 별도 test/ 자료로 제공하며 기준 산출·변환에는 쓰지 않는다.",
    "applies_when": [
     "전처리 기준의 산출 구간을 설명할 때"
    ],

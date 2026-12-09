@@ -8,7 +8,15 @@ from .snapshot_eda import _digest
 from .split_evidence import ConfirmedSplit
 
 
-POLICY_VERSION = "partition_export_v1"
+# ==========================================
+# 내보내기 정책 버전
+# - v3(CSV)·v4(typed)는 확정 Train·Validation·Test를 모두 내보낸다. Test는 원래 값 그대로이며 기준 산출·변환에 쓰지 않는다.
+# - 이전 v1·v2 승인·packet은 새 worker에서 실행되지 않는다(버전·output_partitions 키 대조). 이전 완료 결과는 읽기만 한다.
+# ==========================================
+
+POLICY_VERSION = "partition_export_v3"
+LEGACY_POLICY_VERSION = "partition_export_v1"
+OUTPUT_PARTITIONS = ("train", "validation", "test")
 
 
 @dataclass(frozen=True)
@@ -57,6 +65,7 @@ class PartitionExportContract:
             "split_evidence_id": self.split.signature,
             "split_file_sha256": _fingerprint(self.split.artifact.directory / "split.json")["sha256"],
             "max_partition_bytes": self.max_partition_bytes, "code_id": code_id,
+            "output_partitions": list(OUTPUT_PARTITIONS),
         }
 
     def config_id(self, code_id):
@@ -96,7 +105,8 @@ class TabularExportContract:
         return {"version": EXPORT_POLICY, "source": self.source.source.packet(), "profile": self.source.profile.to_dict(),
                 "limits": asdict(self.source.limits), "split_evidence_id": self.split.signature,
                 "split_file_sha256": _fingerprint(self.split.artifact.directory / "split.json")["sha256"],
-                "max_partition_bytes": self.max_partition_bytes, "code_id": code_id}
+                "max_partition_bytes": self.max_partition_bytes, "code_id": code_id,
+                "output_partitions": list(OUTPUT_PARTITIONS)}
 
     def config_id(self, code_id):
         return _digest(self.packet(code_id))

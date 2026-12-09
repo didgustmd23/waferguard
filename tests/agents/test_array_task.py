@@ -294,7 +294,9 @@ class ArrayTaskFlowTest(unittest.TestCase):
         self.assertEqual(task["phase"], "completed", task.get("problem"))
         folder, application = adapter.service("array_apply").verified(task["steps"]["apply"]["run_name"])
         names = {path.name for path in folder.iterdir()}
+        # Test는 변환 결과(test_samples.npy)가 아니라 원본 그대로 test/ 아래에만 둔다.
         self.assertNotIn("test_samples.npy", names)
+        self.assertIn("test", names)
         train_out = np.load(folder / "train_samples.npy", allow_pickle=False)
         self.assertEqual(train_out.shape, (len(assignment["partitions"]["train"]), 8, 8, 3))
         self.assertEqual(train_out.dtype, np.float32)
@@ -308,10 +310,197 @@ class ArrayTaskFlowTest(unittest.TestCase):
             self.assertIn(title, text)
 
         comparison = {row["항목"]: row for row in report["facts"]["comparison"]}
-        self.assertEqual(comparison["Test 구간"]["후 (실측)"], "변환 적용 안 함")
+        self.assertEqual(comparison["Test 구간"]["후 (실측)"], "원본 그대로 제공(변환 안 함) · test/test.npz")
         self.assertTrue(comparison["변환 후 상수 채널"]["예상 (후보)"].startswith("train "))
         self.assertTrue(any("클래스 의미" in item["내용"] for item in report["facts"]["warnings"]))
         self.assertEqual(self.source.read_bytes(), before)
+
+    def completed(self, **preparation):
+        task = self.reviewed()
+        task = self.confirm(task, self.plan(task, **preparation))
+        self.assertEqual(task["phase"], "awaiting_apply", task.get("problem"))
+        task = orchestrator.approve_apply(task["task_id"], root=self.store)
+        self.assertEqual(task["phase"], "completed", task.get("problem"))
+        return task
+
+    def test_test_samples_are_kept_verbatim_with_metadata_and_train_only_basis(self):
+        """Test 표본은 원래 dtype·축 순서·값 그대로 test/test.npz에 있고 라벨·그룹이 같은 순서다. 기준은 Train만으로 산출한다."""
+        before = self.source.read_bytes()
+        task = self.completed()
+        adapter = task_adapters.adapter(task["kind"])
+        self.assertEqual(task["consents"]["D"]["content"]["test_output"], "verbatim_test_v1")
+        self.assertIn("test/test.npz", adapter.consent_d_text())
+        verified = adapter._candidate(task)
+        assignment = verified["assignment"]
+        test = assignment["partitions"]["test"]
+        folder, application = adapter.service("array_apply").verified(task["steps"]["apply"]["run_name"])
+        self.assertEqual({path.name for path in (folder / "test").iterdir()}, {"test.npz", "test_meta.json"})
+        self.assertIn("README.md", {path.name for path in folder.iterdir()})
+
+        with np.load(self.source, allow_pickle=False) as source, np.load(folder / "test/test.npz", allow_pickle=False) as archive:
+            self.assertEqual(set(archive.files), {"samples", "label", "group"})
+            samples = archive["samples"]
+            # 원래 축 순서(N, 8, 8, 3)와 dtype, NaN을 포함한 바이트가 원본 슬라이스와 같다. 변환하지 않았다.
+            self.assertEqual((samples.dtype, samples.shape), (self.x.dtype, (len(test), 8, 8, 3)))
+            self.assertEqual(samples.tobytes(), self.x[test].tobytes())
+            self.assertEqual(archive["label"].tolist(), source["y"][test].tolist())
+            self.assertEqual(archive["group"].dtype, source["g"].dtype)
+            self.assertEqual(archive["group"].tolist(), source["g"][test].tolist())
+
+        meta = json.loads((folder / "test/test_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual((meta["version"], meta["positions"], meta["transformed"], meta["fit_used"]),
+                         ("array_test_meta_v1", test, False, False))
+        self.assertEqual(meta["source_keys"], {"samples": "x", "label": "y", "group": "g", "sample_id": None})
+        self.assertEqual(application["test_output"], {"samples": len(test), "transformed": False, "fit_used": False})
+        # 독립 계산: 저장 기준은 Train 표본만으로 다시 계산한 기준과 같다(Test 값이 섞이지 않음).
+        options = verified["candidate"]["binding"]["preparation"]
+        expected = core.derive_state(core.channel_first(self.x[assignment["partitions"]["train"]], "last"), options)
+        self.assertEqual(json.loads(json.dumps(expected)), verified["state"])
+        # 보고서·파일 표가 Test 원본 제공과 미변환을 실제 결과대로 보여 준다.
+        report = task["report"]["facts"]
+        files = {row["파일"] for row in report["files"]}
+        self.assertTrue({"test/test.npz", "test/test_meta.json", "README.md"} <= files)
+        comparison = {row["항목"]: row for row in report["comparison"]}
+        self.assertTrue(comparison["Test 구간"]["후 (실측)"].startswith("원본 그대로 제공"))
+        self.assertTrue(any("test/test.npz" in line for line in report["usage"]))
+        self.assertEqual(self.source.read_bytes(), before)
+
+    def test_parent_rejects_forged_or_unsafe_test_samples(self):
+        """Test 값·순서 변경, 멤버 추가·object 멤버·누락·하드링크는 부모 출처 대조·구조 검사에서 거부한다."""
+        import os
+        import shutil
+        from src.agents.array_task_results import read_application, verify_test_samples
+        from src.agents.array_task_service import Service
+        from src.agents.input_snapshot import Snapshot
+
+        task = self.completed()
+        adapter = task_adapters.adapter(task["kind"])
+        run = task["steps"]["apply"]["run_name"]
+        folder, _ = adapter.service("array_apply").verified(run)
+        verified = adapter._candidate(task)
+        service = Service("array_apply")
+        config, packet = service.config(run), service.packet(run)
+        snapshot = (Path(config["snapshot_directory"]), Snapshot(**config["snapshot"]))
+
+        def check(target):
+            return (read_application(target, packet, verified) is not None
+                    and verify_test_samples(target, packet, verified["assignment"], *snapshot))
+
+        self.assertTrue(check(folder))
+
+        def rewrite(target, change):
+            path = target / "test/test.npz"
+            with np.load(path, allow_pickle=False) as archive:
+                members = {key: archive[key] for key in archive.files}
+            change(members)
+            path.unlink()
+            with path.open("xb") as stream:
+                np.savez(stream, **members)
+
+        def value(members):
+            members["samples"] = members["samples"].copy()
+            members["samples"].flat[0] += 1
+
+        def order(members):
+            members["samples"] = members["samples"][[1, 0] + list(range(2, len(members["samples"])))]
+
+        def extra(members):
+            members["extra"] = np.arange(3)
+
+        def unsafe(members):
+            members["label"] = members["label"].astype(object)
+
+        for name, change in (("value", value), ("order", order), ("extra", extra), ("object", unsafe)):
+            target = self.root / "copies" / name
+            shutil.copytree(folder, target)
+            rewrite(target, change)
+            with self.subTest(forgery=name):
+                self.assertFalse(check(target))
+
+        missing = self.root / "copies" / "missing"
+        shutil.copytree(folder, missing)
+        (missing / "test/test.npz").unlink()
+        self.assertIsNone(read_application(missing, packet, verified))
+
+        # 잘린 묶음은 예외가 아니라 등록 거부(None·False)로 끝난다.
+        broken = self.root / "copies" / "broken"
+        shutil.copytree(folder, broken)
+        data = (broken / "test/test.npz").read_bytes()
+        (broken / "test/test.npz").write_bytes(data[: len(data) // 2])
+        self.assertIsNone(read_application(broken, packet, verified))
+        self.assertFalse(verify_test_samples(broken, packet, verified["assignment"], *snapshot))
+
+        linked = self.root / "copies" / "linked"
+        shutil.copytree(folder, linked)
+        os.link(linked / "test/test.npz", self.root / "copies/outside.npz")
+        self.assertFalse(check(linked))
+
+    def test_forged_npy_header_is_rejected_before_allocation(self):
+        """npz 멤버의 npy 헤더 shape를 크게 쓰고 실제 크기는 작게 둔 위조, 뒤에 바이트를 덧붙인 위조는 np.load 전에 거부한다."""
+        import shutil
+        from src.agents.array_task_results import _test_archive, _test_expected, read_application
+        from src.agents.array_task_service import Service
+
+        task = self.completed()
+        adapter = task_adapters.adapter(task["kind"])
+        run = task["steps"]["apply"]["run_name"]
+        folder, _ = adapter.service("array_apply").verified(run)
+        verified = adapter._candidate(task)
+        packet = Service("array_apply").packet(run)
+        expected = _test_expected(packet, verified["assignment"])
+
+        def forge(target, shape, tail=b""):
+            path = target / "test/test.npz"
+            with np.load(path, allow_pickle=False) as archive:
+                members = {key: archive[key] for key in archive.files}
+            path.unlink()
+            with zipfile.ZipFile(path, "x", zipfile.ZIP_STORED) as archive:
+                for key, array in members.items():
+                    stream = io.BytesIO()
+                    if key == "samples":
+                        header = np.lib.format.header_data_from_array_1_0(array)
+                        header["shape"] = shape(array.shape)
+                        np.lib.format.write_array_header_1_0(stream, header)
+                        stream.write(array.tobytes() + tail)
+                    else:
+                        np.lib.format.write_array(stream, array, allow_pickle=False)
+                    archive.writestr(key + ".npy", stream.getvalue())
+
+        cases = (("huge_shape", lambda shape: (2 ** 33,) + tuple(shape[1:]), b""),
+                 ("trailing_bytes", tuple, b"\0" * 8))
+
+        for name, shape, tail in cases:
+            target = self.root / "copies" / name
+            shutil.copytree(folder, target)
+            forge(target, shape, tail)
+            with self.subTest(forgery=name):
+                # 헤더 선검사로 거부되어야 하며 np.load(헤더 shape만큼 먼저 할당)까지 가지 않는다.
+                with patch("numpy.load", side_effect=AssertionError("np.load 호출")):
+                    self.assertIsNone(_test_archive(target / "test/test.npz", expected))
+                self.assertIsNone(read_application(target, packet, verified))
+
+    def test_worker_rejects_previous_array_packet(self):
+        """이전 정책(Test 출력 없는 적용) packet은 새 worker가 실행하지 않는다."""
+        from dataclasses import replace
+        import shutil
+        from src.agents.worker_contract import WorkerRequest
+        from src.preprocessing.split import _digest
+
+        self.completed()
+        workers = self.root / "array_runs" / "array_apply" / "workers"
+        root = next(workers.iterdir())
+        request = WorkerRequest.from_json((root / "input/request.json").read_text(encoding="utf-8"))
+        packet = json.loads((root / "input/array_task.json").read_text(encoding="utf-8"))
+        packet["version"] = "array_task_v1"
+        (root / "input/array_task.json").write_text(json.dumps(packet), encoding="utf-8")
+
+        for policy in ("array_task_v1", request.policy_version):
+            shutil.rmtree(root / "output/result")
+            (root / "output/result").mkdir()
+            reply = execute_request(replace(request, config_id=_digest(packet), policy_version=policy), root)
+            with self.subTest(policy=policy):
+                self.assertEqual(reply.status, "blocked_input")
+                self.assertFalse((root / "output/result/prepared").exists())
 
     def test_bool_labels_survive_diagnosis_candidate_and_application(self):
         # 원본은 합성 fixture다. bool 라벨이 입력 계약부터 최종 메타데이터까지 같은 타입·값·순서로 남아야 한다.

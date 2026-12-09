@@ -34,7 +34,7 @@
    "title": "표형 v2 어댑터(수치형 역할 자료형 조건)",
    "path": "src/agents/tabular_v2_task.py",
    "version": null,
-   "sha256": "c3d4f1c167c17abaae9e06a3b3679616e27ed9058f153aa43515f042baa8b3a1",
+   "sha256": "3f3ca94740750745a09c3b8e9857ad6182d784d7a26482c00cd7844b281c91b3",
    "enforce": true
   },
   {
@@ -88,7 +88,7 @@
    "title": "설계: 계획과 질문·표형 검사와 옵션·분할·내보내기·Train 기준·정보 전달",
    "path": "docs/agents/DESIGN.md",
    "version": null,
-   "sha256": "a53a047c6cf0ea9c88f6eb2be43ac4887fa5a5e4facc54fbac1cfeb0253572ce",
+   "sha256": "2cb1cd4e7e65ddde45f7a08ae136a5fe2d960e4e910ca229d5a699e6c7895035",
    "enforce": false
   },
   {
@@ -97,7 +97,7 @@
    "title": "사용 안내: 현재 구현 상태·옵션과 품질 지적",
    "path": "docs/agents/GUIDE.md",
    "version": null,
-   "sha256": "910e858d225b9f04c6f08a8365b95488bcba947ae56549e2773663fc8f232ca0",
+   "sha256": "1e48475a18d3112509044eb922bf633a3599b667a3c35de9f3f4a1c6b6654c0e",
    "enforce": false
   },
   {

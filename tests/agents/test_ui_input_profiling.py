@@ -315,7 +315,7 @@ class InputProfilingAppTest(unittest.TestCase):
                           return_value={"elevated": True, "pid": 1, "python": "synthetic"}), \
                     patch("src.agents.local_ollama.request_local_proposal") as model, \
                     patch("src.ui.commentary_service.send_once") as send:
-                app = AppTest.from_file(str(PROJECT_ROOT / "src/ui/app.py"), default_timeout=60).run()
+                app = AppTest.from_file(str(PROJECT_ROOT / "tests/agents/legacy_llm_menu_app.py"), default_timeout=60).run()
                 app.checkbox(key="ui_show_advanced_tools").check().run()
                 app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                 app.selectbox(key="ui_source_mode_widget").set_value("기존 CSV snapshot").run()
@@ -395,7 +395,7 @@ class InputProfilingAppTest(unittest.TestCase):
             with patch("src.agents.pipeline_approval_cli._directory",
                        side_effect=lambda name, create_parent=False: root / "runs" / name),                     patch("src.agents.module_pipeline.run_pipeline_worker", side_effect=_transport) as launch,                     patch("src.ui.runtime_notice.server_permissions",
                           return_value={"elevated": True, "pid": 1, "python": "synthetic"}):
-                app = AppTest.from_file(str(PROJECT_ROOT / "src/ui/app.py"), default_timeout=60).run()
+                app = AppTest.from_file(str(PROJECT_ROOT / "tests/agents/legacy_llm_menu_app.py"), default_timeout=60).run()
                 app.checkbox(key="ui_show_advanced_tools").check().run()
                 app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                 app.selectbox(key="ui_source_mode_widget").set_value("기존 CSV snapshot").run()
@@ -458,7 +458,7 @@ class InputProfilingAppTest(unittest.TestCase):
                     patch("src.agents.profile_store.STORE_ROOT", store), \
                     patch("src.ui.runtime_notice.server_permissions",
                           return_value={"elevated": True, "pid": 1, "python": "synthetic"}):
-                app = AppTest.from_file(str(PROJECT_ROOT / "src/ui/app.py"), default_timeout=60).run()
+                app = AppTest.from_file(str(PROJECT_ROOT / "tests/agents/legacy_llm_menu_app.py"), default_timeout=60).run()
                 app.checkbox(key="ui_show_advanced_tools").check().run()
                 app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                 app.selectbox(key="ui_source_mode_widget").set_value("기존 CSV snapshot").run()

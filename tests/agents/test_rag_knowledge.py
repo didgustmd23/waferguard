@@ -42,6 +42,14 @@ class KnowledgeContractTest(Temp):
         self.assertRegex(pack["sha256"], r"^[a-f0-9]{64}$")
         self.assertEqual(pack["changed_sources"], [])
 
+    def test_repository_pack_loads_with_current_sources_and_test_policy(self):
+        """저장소의 표형 지식 묶음이 현재 강제 출처 해시로 열리고, Test 제공 정책 문장이 실제 동작과 같다."""
+        pack = rag_knowledge.load_pack(rag_tabular.PACK_DIR, rag_tabular, rag_tabular.REPO_ROOT)
+        items = {item["id"]: item for item in json.loads((rag_tabular.PACK_DIR / "knowledge.json").read_text(encoding="utf-8"))["items"]}
+        self.assertTrue(pack)
+        self.assertIn("변환 없이 별도 test/ 자료로 제공", items["K32"]["body"])
+        self.assertNotIn("Test payload는 내보내거나", items["K32"]["body"])
+
     def test_missing_pack_is_unavailable(self):
         profile = fx.Profile(self.root)
         with self.assertRaises(rag_knowledge.KnowledgeError) as caught:

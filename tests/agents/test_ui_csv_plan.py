@@ -207,7 +207,7 @@ class CsvPlanScreenTest(unittest.TestCase):
             with patch("src.agents.langchain_local.request_local_proposal", return_value=json.dumps(example)) as model:
                 with patch.object(store, "save_workflow", side_effect=save), patch.object(store, "load_workflow", side_effect=load):
                     with patch("src.ui.dialogue_service.ModelCommandLedger", side_effect=lambda: ModelCommandLedger(root / "commands.db")):
-                        app = AppTest.from_file(str(ROOT / "src/ui/app.py"), default_timeout=30).run()
+                        app = AppTest.from_file(str(ROOT / "tests/agents/legacy_llm_menu_app.py"), default_timeout=30).run()
                         app.checkbox(key="ui_show_advanced_tools").check().run()
                         app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                         next(item for item in app.selectbox if item.label == "제안 범위").select("CSV 분할·전처리").run()

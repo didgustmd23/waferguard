@@ -93,7 +93,7 @@ class UiShellRenderingTest(unittest.TestCase):
 
         # UI 의존성이 설치되지 않아도 테스트용 렌더러로만 import한다.
         with patch.dict(sys.modules, {"streamlit": self.st}):
-            self.app = importlib.import_module("src.ui.app")
+            self.app = importlib.import_module("tests.agents.legacy_llm_menu_app")
 
         patcher = patch.object(self.app, "st", self.st)
         patcher.start()
@@ -214,7 +214,7 @@ class StreamlitAppTest(unittest.TestCase):
     def test_actual_settings_tooltips(self):
         from streamlit.testing.v1 import AppTest
 
-        app = AppTest.from_file(str(PROJECT_ROOT / "src/ui/app.py")).run()
+        app = AppTest.from_file(str(PROJECT_ROOT / "tests/agents/legacy_llm_menu_app.py")).run()
         app.checkbox(key="ui_show_advanced_tools").check().run()
         app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
         app.button(key="ui_settings_navigation").click().run()
@@ -227,7 +227,7 @@ class StreamlitAppTest(unittest.TestCase):
     def test_actual_streamlit_pages_and_rerun(self):
         from streamlit.testing.v1 import AppTest
 
-        app = AppTest.from_file(str(PROJECT_ROOT / "src/ui/app.py"))
+        app = AppTest.from_file(str(PROJECT_ROOT / "tests/agents/legacy_llm_menu_app.py"))
         app.session_state["ui_show_advanced_tools"] = True
         app.session_state["ui_workflow_mode"] = "LLM 제안"
         app.run()
@@ -245,7 +245,7 @@ class StreamlitAppTest(unittest.TestCase):
     def test_actual_sidebar_navigation_and_draft_do_not_unlock_review(self):
         from streamlit.testing.v1 import AppTest
 
-        app = AppTest.from_file(str(PROJECT_ROOT / "src/ui/app.py")).run()
+        app = AppTest.from_file(str(PROJECT_ROOT / "tests/agents/legacy_llm_menu_app.py")).run()
         app.checkbox(key="ui_show_advanced_tools").check().run()
         app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
         self.assertEqual(len(app.radio), 0)

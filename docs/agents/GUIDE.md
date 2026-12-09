@@ -7,10 +7,10 @@
 | 범위 | 상태 |
 | --- | --- |
 | 통합 작업 | 공통 조정기·표형(CSV) 어댑터 구현. 진단 → 권장안/질문 → 계획 → 분할·전처리 → 적용·전달 → 보고서 연결 |
-| 배열 통합 작업 | 단일 `.npz`의 매핑·분할·Train 채널 기준·Train/Validation float32 결과. 실제 합성 격리·화면·제한된 용량 검증 이력은 [배열 실행과 메모리 검증](#배열-실행과-메모리-검증)을 따른다. 옵션이 모두 none이어도 float32 변환 손실 가능 |
+| 배열 통합 작업 | 단일 `.npz`의 매핑·분할·Train 채널 기준·Train/Validation float32 결과와 Test 원본(`test/test.npz`, 변환 없음). Test 원본 제공은 합성·모의 운송 검증만 했고 실제 AppContainer 실행은 미확인. 실제 합성 격리·화면·제한된 용량 검증 이력은 [배열 실행과 메모리 검증](#배열-실행과-메모리-검증)을 따른다. 옵션이 모두 none이어도 float32 변환 손실 가능 |
 | 실패 대응 | 중복 헤더 동의형 정비, 품질 지적 표시, 일부 입력 실패의 계획 수정·새 시도, 완료 저장 실패의 검증 후 복구 |
 | 결과 설명 | 전체 옵션 편집·설명, 후보 영향, 출처·제외 사유, 예상/실측 구분. Test 미적용·미처리·미검증 표시 |
-| 메뉴 | 기본은 통합 작업의 작업/설정. 기존 LLM 제안·등록 모듈은 고급 도구에 유지. 사용자 화면 확인 완료 |
+| 메뉴 | 기본은 통합 작업의 작업/설정. 고급 도구에는 등록 모듈만 둔다. 기존 LLM 제안 단계 화면은 메뉴에서 숨겼고 과거 세션 값도 통합 작업으로 돌아간다(합성 AppTest 확인, 실제 브라우저 미확인). 이전 메뉴 구성의 사용자 화면 확인은 숨김 전 기준 |
 | 기존 도구 | CSV 5개 작업, WM 정상 개발 6단계, 구조 판별 pickle 변환, 저장 EDA 제안 목록 복원·모델 목록 조회·별도 로컬 결과 해설 |
 | 미지원 확장 | pickle·이미지 폴더 배열 입력, 웨이퍼 통합 프로파일, 표형 v2 이외의 통합 time 분할(표형 v2는 시간 결측 복원 → time 분할 → Train/Validation 내보내기 → 전처리·전달까지 합성 검증, 실제 AppContainer·브라우저 미검증), 외부 API, 일반 자동 재개/사용자 코드 실행 |
 | 검색 근거(실험적 Graph RAG) | 기본 OFF 선택 기능. 표형 v1·v2만 ON 가능(배열은 거부). 검토된 지식집(항목 38)을 제품 경로에 연결하고 실제 BGE-M3 색인 구축·검색 점검을 했다. 근거 예산은 검증한 Qwen3.5 구성에서 로컬 토큰 계산을 쓴다(하네스 실제 확인 3건). 실제 ON 작업·브라우저는 미검증이다. 권장 정확성 개선은 확인되지 않았다([사용과 제한](#검색-근거-실험적-graph-rag)) |
@@ -90,7 +90,24 @@ python -m streamlit run src/ui/app.py --server.address 127.0.0.1
 
 전처리 기준은 Train에서만 산출하고 Train·Validation에 적용한다. 결과는 학습 특징 파일과 같은 순서의 `rows.json`에 target·식별자·출처를 나눠 보존한다. `feature_mapping.json`은 출력 열과 원본 특징의 대응, `preprocessor.json`은 Train 기준, `application.json`은 적용·검증 기록이다.
 
-Test는 변환하지 않는다. Test/새 데이터에는 저장한 Train 기준을 별도로 적용해야 하며, 통합 작업이 그 실행이나 성능 평가까지 끝냈다고 보지 않는다. Validation에 새 범주가 있으면 `unknown_category=error` 설정은 차단될 수 있다.
+Test는 변환하지 않는다. 새로 만든 결과에는 확정 분할의 Test 배정 행/표본을 추가 전처리 없이 원래 값으로 함께 넣는다(Train 기준 산출·변환에는 쓰지 않음). Test/새 데이터에는 저장한 Train 기준을 별도로 적용해야 하며, 통합 작업이 그 실행이나 성능 평가까지 끝냈다고 보지 않는다. Validation에 새 범주가 있으면 `unknown_category=error` 설정은 차단될 수 있다.
+
+| 유형 | Train·Validation | Test (원본 그대로) | 읽는 방법 |
+| --- | --- | --- | --- |
+| CSV v1 전달 묶음 | `prepared/*_features.csv`·`*_rows.json` | `test/test.csv`(원래 컬럼 전체, 원래 문자열)·`test/test_rows.json`(원래 행 위치) | `load_handoff_test(bundle)` → (문자열 DataFrame, 행 위치) |
+| CSV v2 typed 전달 묶음 | 위와 같음(rows는 자료형 보존) | `test/table/`(typed 묶음 5파일)·`test/test_rows.json` | `load_handoff_test(bundle)` → (원래 자료형·인덱스 DataFrame, 행 위치) |
+| 배열 `.npz` 결과 묶음 | `train_samples.npy`·`validation_samples.npy`(float32) | `test/test.npz`(원래 dtype·축 순서, `samples`·`label`·`group`·`sample_id`)·`test/test_meta.json` | `np.load(path, allow_pickle=False)`와 `test_meta.json`(같은 순서), 묶음 `README.md` 예제 |
+
+```python
+from pathlib import Path
+from src.agents.csv_handoff_contract import load_handoff_partition, load_handoff_test
+
+bundle = Path("data/processed/agents/handoffs/선택한_묶음_이름")
+X_train, rows_train = load_handoff_partition(bundle, "train")   # v2 typed 묶음
+test, test_positions = load_handoff_test(bundle)                # v1·v2 공통, 묶음 검사 후 읽기
+```
+
+`load_handoff_test`는 묶음 전체 검사를 통과한 비공개 사본에서만 읽는다. Test CSV는 Train·Validation 특징 CSV와 열 구성이 다르다(전처리 전 원래 컬럼). 이전 형식 묶음(Test 없음)은 기존대로 검사·읽기가 되지만 Test reader는 "Test 파일이 없습니다(이전 형식)"로 거부한다. 이전 완료 결과를 새 형식으로 자동 재실행·덮어쓰지 않는다. Test가 필요하면 새 작업으로 다시 진행한다.
 
 v2 전달 묶음은 `src.agents.csv_handoff_contract.load_handoff_partition(bundle, "train")` 또는 `"validation"`으로 특징 표와 같은 순서의 행 메타데이터를 함께 읽는다. 입력 해석에서 정한 라벨·ID 타입과 앞자리 0을 보존하려면 부속 파일을 임의로 CSV 재추론하지 않는다. 기존 v1 CLI의 전달 절차는 [CSV_HANDOFF](guides/CSV_HANDOFF.md)를 따른다.
 
@@ -127,7 +144,7 @@ v2 전달 묶음은 `src.agents.csv_handoff_contract.load_handoff_partition(bund
 
 ## 고급 도구와 명령별 안내
 
-사이드바 고급 도구 표시 → 작업 도구에서 기존 LLM 제안/등록 모듈을 연다. 기존 대화 도구의 동작 모드는 그 도구에만 적용되고 통합 작업 실행 모드가 아니다. 저장 제안 불러오기는 승인 복원이 아니며 현재 입력·계약·계획을 검사한 뒤 별도 승인 절차를 유지한다.
+사이드바 고급 도구 표시 → 작업 도구에서 등록 모듈을 연다. 기존 `LLM 제안` 단계 화면은 메뉴에서 숨겼다(과거 세션 값도 통합 작업으로 돌아가며 초안·기록은 삭제하지 않는다). 통합 작업 안의 LLM 권장안·질문·모델 설정은 그대로 쓴다. 설정 화면의 기존 대화 도구 동작 모드는 그 숨긴 도구에만 적용되고 통합 작업 실행 모드가 아니다. 저장 제안 불러오기는 승인 복원이 아니며 현재 입력·계약·계획을 검사한 뒤 별도 승인 절차를 유지한다.
 
 | 목적 | 운영 참조 |
 | --- | --- |

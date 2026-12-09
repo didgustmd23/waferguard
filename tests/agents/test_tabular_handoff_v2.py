@@ -5,6 +5,7 @@ v2 체인 생성 비용이 커서 클래스마다 한 번만 만들고, 각 검�
 """
 
 import csv
+from dataclasses import asdict
 import json
 import math
 from pathlib import Path
@@ -108,7 +109,8 @@ class TabularHandoffV2Test(unittest.TestCase):
 
     def test_typed_reader_round_trip_preserves_values_and_types(self):
         bundle = self.copy("types")
-        self.assertEqual(verify_bundle(bundle)["schema_version"], "tabular_preparation_handoff_v2")
+        # 새로 만든 묶음은 Test 원본을 포함하는 v3 형식이다(이전 v2 묶음 검사는 legacy 테스트가 확인한다).
+        self.assertEqual(verify_bundle(bundle)["schema_version"], "tabular_preparation_handoff_v3")
         features, rows = load_handoff_partition(bundle, "train")
         saved = json.loads((bundle / "preprocessor.json").read_text(encoding="utf-8"))
         self.assertEqual(list(features.columns), saved["output_columns"])
@@ -301,9 +303,87 @@ class TabularHandoffV2Test(unittest.TestCase):
         apply.create(apply.preview_form({"pipeline_name": "prep02", "source_contract_id": self.source_id}, chain.limits), confirmed=True)
         chain.finish("tabular_prepare_apply", "prep02")
         export_bundle("prep02", "handoff02", 1024 ** 2, confirmed=True, source_contract_id=self.source_id)
-        self.assertEqual(verify_bundle(chain.bundles / "handoff02")["schema_version"], "tabular_preparation_handoff_v2")
+        self.assertEqual(verify_bundle(chain.bundles / "handoff02")["schema_version"], "tabular_preparation_handoff_v3")
         shutil.rmtree(self.bundle)
         shutil.copytree(chain.bundles / "handoff02", self.bundle)
+        with self.assertRaises(ValueError):
+            service.results("handoff01")
+
+    def test_test_partition_reader_restores_original_typed_rows(self):
+        """Test는 내보내기 typed 묶음 그대로 test/table에 있고 reader가 원래 자료형·인덱스·위치로 돌려준다(독립 정답: HANDOFF_CSV)."""
+        from src.agents.csv_handoff_contract import load_handoff_test
+        bundle = self.copy("test_reader")
+        self.assertEqual(verify_bundle(bundle)["schema_version"], "tabular_preparation_handoff_v3")
+        rows = json.loads((bundle / "test/test_rows.json").read_text(encoding="utf-8"))
+        self.assertEqual((rows["schema_version"], rows["transformed"], rows["fit_used"], rows["columns"]),
+                         ("test_partition_rows_v1", False, False, ["x", "flag", "label", "g", "id"]))
+        frame, positions = load_handoff_test(bundle)
+        self.assertEqual(positions, rows["row_positions"])
+        expected = list(csv.reader(HANDOFF_CSV.splitlines()))[1:]
+        self.assertEqual(frame["id"].tolist(), [expected[position][4] for position in positions])
+        # CSV 입력 추론은 bool을 만들지 않는다. label은 원래 문자열, flag는 정수로 생성된 표의 자료형 그대로다.
+        self.assertEqual(frame["label"].tolist(), [expected[position][2] for position in positions])
+        self.assertEqual(frame["flag"].tolist(), [int(expected[position][1]) for position in positions])
+        self.assertTrue(all(type(value) is str for value in frame["id"]))
+        # Test 위치는 Train·Validation 위치와 겹치지 않고, 세 구간이 원본 6행을 모두 덮는다.
+        train_rows = json.loads((bundle / "prepared/train_rows.json").read_text(encoding="utf-8"))["row_positions"]
+        validation_rows = json.loads((bundle / "prepared/validation_rows.json").read_text(encoding="utf-8"))["row_positions"]
+        self.assertEqual(sorted(positions + train_rows + validation_rows), list(range(len(expected))))
+        provenance = json.loads((bundle / "provenance.json").read_text(encoding="utf-8"))
+        self.assertEqual((provenance["test_exported"], provenance["test_fit_used"], provenance["test_transformed"]), (True, False, False))
+
+    def test_legacy_v2_bundle_still_verifies_and_reads_features(self):
+        """이전 v2 완료 묶음(Test 없음)은 기존 형식 그대로 검사·특징 읽기가 되고 Test reader는 거부한다."""
+        from src.agents.csv_handoff_contract import load_handoff_test
+        from src.agents.csv_handoff_cli import TYPED_HANDOFF_README
+        root = self.copy("legacy_v2")
+        shutil.rmtree(root / "test")
+        path = root / "provenance.json"
+        value = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("test_exported", "test_fit_used", "test_transformed", "test_rows", "test_positions_sha256"):
+            value.pop(key)
+        value.update(schema_version="tabular_handoff_provenance_v2", test_used=False)
+        path.write_text(json.dumps(value), encoding="utf-8")
+        with (root / "README.md").open("w", encoding="utf-8", newline="") as stream:
+            stream.write(TYPED_HANDOFF_README)
+        manifest = json.loads((root / "HANDOFF_COMPLETE.json").read_text(encoding="utf-8"))
+        manifest["schema_version"] = "tabular_preparation_handoff_v2"
+        manifest["files"] = {key: item for key, item in manifest["files"].items() if not key.startswith("test/")}
+        (root / "HANDOFF_COMPLETE.json").write_text(json.dumps(manifest), encoding="utf-8")
+        rewrite_manifest(root)
+        self.assertEqual(verify_bundle(root)["schema_version"], "tabular_preparation_handoff_v2")
+        features, _ = load_handoff_partition(root, "train")
+        self.assertTrue(len(features))
+        with self.assertRaises(ValueError):
+            load_handoff_test(root)
+
+    def test_results_reject_forged_test_rows_and_readme(self):
+        """Test 값을 바꾸고 묶음 해시를 다시 맞춘 위조·안내서 변경은 묶음 자체 검사를 통과해도 결과 조회에서 거부한다."""
+        from src.agents.csv_handoff_contract import load_handoff_test
+        from src.preprocessing.tabular_bundle import write_bundle, read_bundle_provenance, BundleRef
+        service = workflow_service("tabular_local_handoff", "2.0.0")
+        self.addCleanup(self.restore_original)
+        self.assertTrue(service.results("handoff01"))
+
+        rows_path = self.bundle / "test/test_rows.json"
+        rows = json.loads(rows_path.read_text(encoding="utf-8"))
+        frame, positions = load_handoff_test(self.bundle)
+        provenance = read_bundle_provenance(self.bundle / "test/table", expected=BundleRef.from_dict(rows["bundle"]))
+        shutil.rmtree(self.bundle / "test/table")
+        reference = write_bundle(frame.assign(id=frame["id"] + "9"), self.bundle / "test/table", provenance=provenance,
+                                 max_output_bytes=1024 * 1024, row_positions=positions)
+        rows["bundle"] = asdict(reference)
+        rows_path.write_text(json.dumps(rows), encoding="utf-8")
+        rewrite_manifest(self.bundle)
+        verify_bundle(self.bundle)
+        with self.assertRaises(ValueError):
+            service.results("handoff01")
+
+        self.restore_original()
+        with (self.bundle / "README.md").open("a", encoding="utf-8", newline="") as stream:
+            stream.write("\n추가 문장\n")
+        rewrite_manifest(self.bundle)
+        verify_bundle(self.bundle)
         with self.assertRaises(ValueError):
             service.results("handoff01")
 

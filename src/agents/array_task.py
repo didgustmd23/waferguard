@@ -27,7 +27,9 @@ TERMINAL = {"completed", "blocked_input", "failed_runtime", "security_locked", "
 STEPS = (("prepare", "array_prepare", "C"), ("apply", "array_apply", "D"))
 RUN_ALIAS = {}
 REVIEW_STEP = "prepare"
-STEP_LABELS = {"prepare": "분할·Train 기준 후보", "apply": "적용·결과 묶음"}
+STEP_LABELS = {"prepare": "분할·Train 기준 후보", "apply": "적용·결과 묶음(Test 원본 포함)"}
+# 결정 D 동의·실행 대조값. 적용 결과에 Test 원본(변환 없음)을 함께 저장한다는 범위를 고정한다.
+TEST_OUTPUT = "verbatim_test_v1"
 TRANSFER_SCOPE = "goal_array_names_shapes_and_aggregates_without_values_or_label_names"
 ACTIONS = {}
 FINDING_LABELS = {}
@@ -444,12 +446,13 @@ def consent_c_text():
 
 
 def consent_d_content(record):
-    return {"candidate_signature": review_signature(record), "array_code_id": code_id()}
+    return {"candidate_signature": review_signature(record), "array_code_id": code_id(), "test_output": TEST_OUTPUT}
 
 
 def consent_d_text():
     return ("Train 구간에서 산출한 채널 기준입니다. 적용하면 같은 기준으로 Train·Validation 표본을 float32 배열로 바꾸고 표본 메타데이터와 "
-            "기준 파일을 결과 묶음으로 만듭니다. Test에는 적용하지 않고 기준을 다시 산출하지 않습니다. 원본·작업 복사본은 바꾸지 않습니다.")
+            "기준 파일을 결과 묶음으로 만듭니다. 확정 Test 표본은 변환하지 않고 원래 dtype·축 순서 그대로 test/test.npz에 "
+            "라벨·그룹·ID와 함께 따로 저장합니다. Test로 기준을 산출하거나 평가하지 않습니다. 원본·작업 복사본은 바꾸지 않습니다.")
 
 
 def expected(record, decision):
@@ -457,6 +460,7 @@ def expected(record, decision):
 
     if decision == "D":
         values["candidate_signature"] = review_signature(record)
+        values["test_output"] = TEST_OUTPUT
 
     return values
 
@@ -634,7 +638,10 @@ FILE_USES = {"train_samples.npy": "학습용 표본(float32, 입력과 같은 �
              "train_meta.json": "Train 표본 위치·ID·라벨·그룹. 표본 배열과 같은 순서",
              "validation_meta.json": "Validation 표본 위치·ID·라벨·그룹. 표본 배열과 같은 순서",
              "preprocessor.json": "Train 채널 기준(대치값·clip 경계·center·scale). Test·새 데이터에 같은 기준을 적용할 때 사용",
-             "application.json": "적용 기록(구간별 실측 영향 합계·설정)"}
+             "application.json": "적용 기록(구간별 실측 영향 합계·설정·Test 원본 제공 사실)",
+             "README.md": "결과 묶음 안내와 읽기 예제(Test 원본 포함)",
+             "test/test.npz": "Test 원본 표본(변환하지 않음, 원래 dtype·축 순서)과 라벨·그룹·ID 배열. np.load(..., allow_pickle=False)로 읽기",
+             "test/test_meta.json": "Test 표본 위치·ID·라벨·그룹과 멤버별 dtype·shape. test.npz와 같은 순서"}
 
 
 def report_facts(record):
@@ -670,7 +677,8 @@ def report_facts(record):
          "예상 (후보)": f"train {expected_totals['constant_channels']}", "근거": "후: " + basis_after + " / " + basis_expected},
         {"항목": "구간을 넘는 동일 표본", "전": summary["samples"][mapping["samples"]]["duplicate_samples"],
          "후 (실측)": assignment["cross_split_duplicates"], "예상 (후보)": "-", "근거": "분할 확정 결과(표본 해시 대조)"},
-        {"항목": "Test 구간", "전": f"{len(assignment['partitions']['test'])}개", "후 (실측)": "변환 적용 안 함", "예상 (후보)": "-", "근거": "적용 계약"},
+        {"항목": "Test 구간", "전": f"{len(assignment['partitions']['test'])}개", "후 (실측)": "원본 그대로 제공(변환 안 함) · test/test.npz",
+         "예상 (후보)": "-", "근거": "적용 계약 / 부모가 입력 복사본의 Test 원본과 바이트 대조"},
     ]
     processing = [{"항목": array_options.GUIDE[path]["label"], "값": array_options.value_text(path, plan[path.split(".")[0]][path.split(".")[1]]),
                    "결정 출처": _origin(record, path)} for path in array_options.GUIDE]
@@ -688,20 +696,23 @@ def report_facts(record):
     warnings = [{"구분": "정보 손실", "내용": text} for text in _warnings(record, verified)[:-1] if "누수" not in text]
     warnings += [{"구분": "미처리", "내용": text} for text in _warnings(record, verified) if "누수" in text]
     warnings += [{"구분": "정보 손실", "내용": array_options.FLOAT32_NOTE},
-                 {"구분": "미처리", "내용": "Test 구간에는 변환을 적용하지 않았습니다."},
+                 {"구분": "미처리", "내용": f"Test 구간 표본 {application['test_output']['samples']}개는 변환하지 않고 원래 값으로 "
+                                          "test/test.npz에 제공했습니다. 기준 산출·변환에는 쓰지 않았습니다."},
                  {"구분": "미검증", "내용": "모델 학습·성능 평가는 하지 않았습니다."},
                  {"구분": "미검증", "내용": "clipping 변경 값 수와 채널별 영향은 격리 worker가 센 값입니다. 부모 검증은 범위·일관성과 "
                                           "후보·적용 Train 합계의 일치만 확인했습니다."},
                  {"구분": "미검증", "내용": "근사 중복(값이 조금 다른 같은 대상)은 찾지 않았습니다."},
                  {"구분": "미검증", "내용": LABEL_LIMIT}]
-    files = [{"파일": path.name, "용도": FILE_USES.get(path.name, "설명 없음"), "크기(byte)": path.stat().st_size}
-             for path in sorted(Path(folder).iterdir())]
+    # 하위 폴더(test/)까지 실제 파일을 나열한다. 표시 이름은 결과 묶음 기준 상대 경로다.
+    files = [{"파일": path.relative_to(folder).as_posix(), "용도": FILE_USES.get(path.relative_to(folder).as_posix(), "설명 없음"),
+              "크기(byte)": path.stat().st_size} for path in sorted(Path(folder).rglob("*")) if path.is_file()]
     split = plan["split"]
     return {
         "title": "배열 전처리 결과 보고서",
         "highlights": [f"표본 {shape[0]}개(표본 형상 {'×'.join(map(str, shape[1:]))})를 Train 채널 기준으로 전처리해 Train "
                        f"{len(assignment['partitions']['train'])}개 · Validation {len(assignment['partitions']['validation'])}개를 float32 배열로 만들었습니다.",
-                       "Test는 변환하지 않았습니다. 그림의 표본 미리보기는 입력 확인용이며 처리 결과가 아닙니다."],
+                       f"Test 표본 {application['test_output']['samples']}개는 변환 없이 원래 값으로 test/test.npz에 제공했습니다. "
+                       "그림의 표본 미리보기는 입력 확인용이며 처리 결과가 아닙니다."],
         "lines": [f"분할: {split['strategy']}{' + 같은 표본 묶기(그룹 단위)' if plan['preparation']['duplicate_grouping'] else ''} "
                   f"{split['train_ratio']}/{split['validation_ratio']}/{split['test_ratio']} (시드 {split['random_state']})."],
         "metrics": [{"label": "입력 표본", "value": shape[0]}, {"label": "채널", "value": len(candidate["impact"])},
@@ -711,6 +722,8 @@ def report_facts(record):
         "warnings": warnings,
         "usage": ["train_samples.npy로 학습하고 validation_samples.npy로 설정을 비교하세요. 표본 순서는 같은 이름의 meta.json과 같습니다.",
                   "라벨·그룹·표본 ID는 meta.json에 있습니다. 표본 배열에는 들어 있지 않습니다.",
+                  "Test 원본은 test/test.npz(멤버 samples·label·group·sample_id)와 같은 순서의 test/test_meta.json에 있습니다. "
+                  "np.load(경로, allow_pickle=False)로 읽으세요(결과 묶음 README.md 예제).",
                   "Test·새 데이터에는 preprocessor.json의 Train 기준을 그대로 적용해야 합니다. 이 작업은 Test에 적용하지 않았습니다.",
                   "결과 파일 경로는 기술 상세에서 확인하세요."],
         "images": [{"label": item["label"]} for item in images(record)],

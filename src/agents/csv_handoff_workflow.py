@@ -11,7 +11,8 @@ from .artifacts import _fingerprint, _root
 from .cli import _current_actor
 from .contracts import ToolResult
 from .csv_handoff_cli import export_bundle, _directory, verify_bundle
-from .csv_handoff_contract import PREPARED_FILES, MAX_BUNDLE_BYTES, _snapshot_bundle
+from .csv_handoff_contract import (BUNDLE_FILES, CURRENT_VERSIONS, LEGACY_VERSIONS, PREPARED_FILES, MAX_BUNDLE_BYTES, VERSIONS,
+                                   _snapshot_bundle)
 from .csv_workflow_creation import _pipeline, code_id
 from .executor import ExecutionPlan, ExecutionStep, RegisteredTool, RulesExecutor, _digest
 from .isolated_eda import _read_file
@@ -21,6 +22,11 @@ from .worker_contract import WorkerLimits
 
 
 SELECTION_FIELDS = {"name", "pipeline_name", "max_bundle_bytes", "limits", "code_id", "actor", "parent_id"}
+# 새 전달 실행은 만들 묶음 형식(bundle_version, Test 원본 포함 v3)을 선택 기록에 고정한다. 이 필드가 없는 이전 선택 기록은
+# 읽기 전용 검증(open_recorded)에서만 열고 실행하지 않는다. 형식과 실행 정책·계획 ID가 함께 바뀌어 이전 승인은 쓰이지 않는다.
+POLICIES = {(False, None): "csv_local_handoff_v1", (True, None): "tabular_local_handoff_v2",
+            (False, "csv_preparation_handoff_v3"): "csv_local_handoff_v3",
+            (True, "tabular_preparation_handoff_v3"): "tabular_local_handoff_v3"}
 
 
 def directory_for(name, *, typed=False):
@@ -46,9 +52,12 @@ class HandoffTool:
         self.recorded_code_id = recorded_code_id
         # v2 선택 기록에만 표형 출처 ID가 있다. 형식과 정책·계획 ID가 함께 바뀐다.
         self.typed = "source_contract_id" in selection
+        self.bundle_version = selection.get("bundle_version")
+        if (self.typed, self.bundle_version) not in POLICIES:
+            raise ValueError("전달 선택 기록의 묶음 형식이 올바르지 않습니다.")
         self.limits = WorkerLimits(**selection["limits"])
         self.cancel = states.directory / "CANCEL_REQUESTED"
-        prefix, policy = ("tabular_handoff:", "tabular_local_handoff_v2") if self.typed else ("csv_handoff:", "csv_local_handoff_v1")
+        prefix, policy = ("tabular_handoff:" if self.typed else "csv_handoff:"), POLICIES[(self.typed, self.bundle_version)]
         self.plan = ExecutionPlan(prefix + selection["parent_id"], _digest(json.dumps(selection, sort_keys=True)),
             policy, (ExecutionStep("preflight", "run_preflight"),
                                      ExecutionStep("ingest", "run_ingest", json.dumps(selection))))
@@ -79,6 +88,9 @@ class HandoffTool:
 
     def execute(self, output, arguments):
         self._refuse_recorded()
+        # 이전 형식 선택 기록으로는 새 묶음(Test 포함)을 만들지 않는다. 새 전달 작업으로 다시 준비해야 한다.
+        if self.bundle_version != CURRENT_VERSIONS[self.typed]:
+            raise ValueError("이전 형식 전달 실행은 새로 실행하지 않습니다. 새 전달 작업을 만드세요.")
         self._check_arguments(arguments)
         result = export_bundle(arguments["pipeline_name"], arguments["name"], arguments["max_bundle_bytes"], confirmed=True,
                                source_contract_id=arguments.get("source_contract_id"))
@@ -99,7 +111,7 @@ class HandoffTool:
         result = read_metadata(output / "handoff.json")
         if result.get("directory") != str(_directory(arguments["name"])) or result.get("status") != "handoff_created":
             return None
-        expected = "tabular_preparation_handoff_v2" if self.typed else "csv_preparation_handoff_v1"
+        expected = self.bundle_version or LEGACY_VERSIONS[self.typed]
         directory, record, candidate, evidence, application = _pipeline(arguments["pipeline_name"], applied=True,
                                                                         typed=self.typed)
         from .preparation_apply_cli import status
@@ -112,15 +124,19 @@ class HandoffTool:
             if verify_bundle(bundle)["schema_version"] != expected:
                 return None
             provenance = read_metadata(bundle / "provenance.json")
-            if self.typed:
-                from .csv_handoff_cli import TYPED_HANDOFF_README
+            if self.typed or self.bundle_version is not None:
+                from .csv_handoff_cli import HANDOFF_README_V3, TYPED_HANDOFF_README, TYPED_HANDOFF_README_V3
 
-                # v2는 안내서 고정 문구와 계획·적용 계획 식별값까지 대조한다. v1 과거 결과 검증 범위는 바꾸지 않는다.
-                if (provenance.get("source_contract_id") != arguments["source_contract_id"]
+                readme = {(True, None): TYPED_HANDOFF_README, (True, CURRENT_VERSIONS[True]): TYPED_HANDOFF_README_V3,
+                          (False, CURRENT_VERSIONS[False]): HANDOFF_README_V3}[(self.typed, self.bundle_version)]
+                # v2·새 형식은 안내서 고정 문구와 계획·적용 계획 식별값까지 대조한다. v1 과거 결과 검증 범위는 바꾸지 않는다.
+                if ((self.typed and provenance.get("source_contract_id") != arguments["source_contract_id"])
                         or provenance.get("pipeline_signature") != record["plan_signature"]
                         or provenance.get("apply_plan_id") != application.plan.plan_id
-                        or _read_file(bundle / "README.md", 65536) != TYPED_HANDOFF_README.encode("utf-8")):
+                        or _read_file(bundle / "README.md", 65536) != readme.encode("utf-8")):
                     return None
+            if VERSIONS[expected]["test"] is not None and not _same_test(bundle, evidence.derivation.train, VERSIONS[expected]["test"]):
+                return None
             if any(_fingerprint(bundle / "prepared" / name) != _fingerprint(prepared / name) for name in PREPARED_FILES):
                 return None
             if (provenance.get("pipeline_name") != arguments["pipeline_name"]
@@ -131,6 +147,20 @@ class HandoffTool:
             manifest = read_metadata(bundle / "HANDOFF_COMPLETE.json")
             return {"schema_version": manifest["schema_version"], "files": manifest["files"],
                     "manifest_sha256": _fingerprint(bundle / "HANDOFF_COMPLETE.json")["sha256"]}
+
+
+def _same_test(bundle, train, kind):
+    """묶음의 Test 파일·행 연결이 승인·커밋된 내보내기 Test 파일·확정 Test 위치와 같은지 대조한다(자기 manifest만 맞춘 위조 거부)."""
+    split, export = train.split, train.export
+    rows = read_metadata(bundle / "test/test_rows.json")
+
+    if rows.get("row_positions") != list(split.positions("test")) or rows.get("split_evidence_id") != split.signature:
+        return False
+
+    if kind == "csv":
+        return _fingerprint(bundle / "test/test.csv") == _fingerprint(export.directory / "test/input.bin")
+
+    return all(_fingerprint(bundle / "test/table" / name) == _fingerprint(export.directory / "test" / name) for name in BUNDLE_FILES)
 
 
 def manager(tool):
@@ -158,8 +188,9 @@ def open_recorded(name, recorded_code_id):
         raise ValueError("실행 당시 코드 지문이 필요합니다.")
     directory = _root(directory_for(name))
     selection = read_metadata(directory / "selection.json")
-    # 읽기 전용 과거 결과 검증은 기존 v1 전달만 허용한다.
-    if set(selection) != SELECTION_FIELDS:
+    # 읽기 전용 과거 결과 검증은 CSV 전달(이전 v1 선택 기록·새 v3 선택 기록)만 허용한다. 기대 묶음 형식은 선택 기록으로 정한다.
+    if not (set(selection) == SELECTION_FIELDS
+            or set(selection) == SELECTION_FIELDS | {"bundle_version"} and selection["bundle_version"] == CURRENT_VERSIONS[False]):
         raise ValueError("전달 선택 기록이 잘못됐습니다.")
     states = LocalStateStore(directory)
     if selection["actor"] != _current_actor() or states.load().actor_id != _current_actor() or selection["name"] != name:
@@ -204,7 +235,9 @@ def create_run(name, pipeline_name, maximum, limits, *, source_contract_id=None)
         raise ValueError("적용 결과의 표형 출처가 전달 선택과 다릅니다.")
     selected = {"name": name, "pipeline_name": pipeline_name, "max_bundle_bytes": maximum,
                 "limits": asdict(limits), "code_id": _connection_code(typed), "actor": _current_actor(),
-                "parent_id": _fingerprint(application.states.directory / "state.json")["sha256"]}
+                "parent_id": _fingerprint(application.states.directory / "state.json")["sha256"],
+                # 새 전달 실행은 Test 원본을 포함한 v3 묶음만 만든다.
+                "bundle_version": CURRENT_VERSIONS[typed]}
     if typed:
         selected["source_contract_id"] = source_contract_id
     target = directory_for(name, typed=True) if typed else directory_for(name)
@@ -218,7 +251,7 @@ def create_run(name, pipeline_name, maximum, limits, *, source_contract_id=None)
     _root(target.parent)
     target.mkdir()
     states = LocalStateStore(target)
-    states.create(_current_actor(), policy_version="tabular_local_handoff_v2" if typed else "csv_local_handoff_v1")
+    states.create(_current_actor(), policy_version=POLICIES[(typed, CURRENT_VERSIONS[typed])])
     (target / "selection.json").write_text(json.dumps(selected, ensure_ascii=False), encoding="utf-8")
     ApprovalStore(target / "approvals.sqlite3")
     return {"run_dir": str(target), "status": "created"}
@@ -227,8 +260,10 @@ def create_run(name, pipeline_name, maximum, limits, *, source_contract_id=None)
 def open_run(name, *, typed=False):
     directory = _root(directory_for(name, typed=True) if typed else directory_for(name))
     selection = read_metadata(directory / "selection.json")
-    if set(selection) != (SELECTION_FIELDS | {"source_contract_id"} if typed else SELECTION_FIELDS):
-        raise ValueError("전달 선택 기록이 잘못됐습니다.")
+    # 실행 경로는 새 형식(Test 포함 v3) 선택 기록만 연다. 이전 기록은 새 전달 작업으로 다시 준비해야 한다.
+    expected_fields = SELECTION_FIELDS | {"bundle_version"} | ({"source_contract_id"} if typed else set())
+    if set(selection) != expected_fields or selection["bundle_version"] != CURRENT_VERSIONS[typed]:
+        raise ValueError("전달 선택 기록이 잘못됐거나 Test를 포함하지 않는 이전 형식입니다. 새 전달 작업을 만드세요.")
     states = LocalStateStore(directory)
     if selection["actor"] != _current_actor() or states.load().actor_id != _current_actor() or selection["name"] != name:
         raise ValueError("전달 실행 계정·이름이 다릅니다.")

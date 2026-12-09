@@ -1,6 +1,6 @@
 # CSV 전처리 결과 전달
 
-완료된 통합 실행의 Train·Validation 결과를 새 로컬 묶음으로 복사한다. SECOM 전용 기능이 아니며, 현재 CSV 표형 계약을 사용하는 통합 실행을 대상으로 한다. 맵·이미지·Test 처리·모델 학습·게시 기능은 포함하지 않는다.
+완료된 통합 실행의 Train·Validation 결과와 확정 Test 원본 행(변환 없음)을 새 로컬 묶음으로 복사한다. SECOM 전용 기능이 아니며, 현재 CSV 표형 계약을 사용하는 통합 실행을 대상으로 한다. 맵·이미지·Test 변환·모델 학습·게시 기능은 포함하지 않는다.
 
 아래 CLI·출력 예제는 기존 CSV v1 경로다. 새 CSV v2 통합 작업은 typed 행 메타데이터와 전용 reader를 사용하므로 [GUIDE의 결과 파일 사용](../GUIDE.md#결과-파일-사용)을 함께 따른다. 두 버전의 파일·계약을 섞지 않는다.
 
@@ -12,7 +12,7 @@
 | `src/agents/csv_handoff_contract.py` | 로그 없이 묶음의 해시·상태·특징 순서·수치·행 연결 검사 |
 | `tests/agents/test_csv_handoff.py` | 합성 연결·변조·상한·미완료/취소 실행 거부 검증 |
 
-기존 후보/적용/통합 제어 소스는 변경하지 않아 완료된 실행의 코드 식별값을 유지한다. 원래 실행은 파일을 제공할 뿐이며 worker를 다시 실행하거나 fit·transform을 호출하지 않는다.
+원래 실행은 파일을 제공할 뿐이며 worker를 다시 실행하거나 fit·transform을 호출하지 않는다. Test 원본 제공(v3) 변경으로 내보내기·후보·적용·연결 코드 지문이 바뀌었으므로 변경 전 미완료 작업은 새 작업으로 다시 준비한다(완료 결과는 보존).
 
 ## 출력
 
@@ -25,12 +25,18 @@ data/processed/agents/handoffs/<name>/
 │  ├─ validation_rows.json
 │  ├─ application.json
 │  └─ application.md
+├─ test/
+│  ├─ test.csv          # 확정 Test 행, 원래 컬럼 전체·원래 문자열(내보내기 Test 파일 바이트 그대로)
+│  └─ test_rows.json    # 원래 행 위치·컬럼 순서·분할 증거·파일 지문(transformed=false, fit_used=false)
 ├─ preprocessor.json
 ├─ feature_mapping.json
 ├─ provenance.json
 ├─ README.md
-└─ HANDOFF_COMPLETE.json
+└─ HANDOFF_COMPLETE.json   # csv_preparation_handoff_v3
 ```
+
+- Test는 전처리하지 않은 원래 컬럼 전체라 특징 CSV와 열 구성이 다르다. `src.agents.csv_handoff_contract.load_handoff_test(묶음)`이 묶음 검사 후 원래 문자열 그대로(자료형 재추론 없음)의 표와 원래 행 위치를 돌려준다. Test를 모델 평가에 쓰려면 `preprocessor.json`의 Train 기준을 따로 적용해야 한다.
+- 새 묶음은 커밋된 내보내기의 Test를 승인 출처와 값 대조한 뒤에만 복사한다. Test가 없는 이전 형식 내보내기로 만든 통합 실행은 거부하고 새 작업을 안내한다. 이전 형식(`csv_preparation_handoff_v1`, Test 없음) 완료 묶음은 verify로 그대로 검사한다.
 
 - 특징 CSV와 rows.json은 새로 계산하지 않고 정확한 바이트를 복사한다.
 - 저장 기준은 후보에서 복사한다. Train에서 산출한 기준과 출력 특징 순서를 그대로 유지한다.
@@ -63,7 +69,7 @@ python -m src.agents.csv_handoff_cli verify --name secom-prepared01
 
 새 `.partial-<ID>` 폴더에 준비해 파일 검사 후 같은 부모의 최종 이름으로 이동한다. 실패한 부분 폴더는 자동 삭제하지 않으며 완료 묶음으로 안내하지 않는다. 기존 전달 이름은 덮어쓰지 않는다. 부분 결과에는 실제 데이터가 포함될 수 있으므로 로컬에서만 관리한다.
 
-독립 verify는 파일 해시·JSON 상태·원본 특징 매핑·숫자 유한성·허용 결측·행 수·컬럼 순서·행 위치 해시·구간 비중복을 검사한다. 원본 데이터는 읽지 않으며 모든 수치·라벨의 진실성이나 원래 승인 DB 전체를 독립 인증하지 않는다. 파일과 manifest를 함께 바꿀 수 있는 로컬 관리자에 대한 진본 인증도 아니다.
+독립 verify는 파일 해시·JSON 상태·원본 특징 매핑·숫자 유한성·허용 결측·행 수·컬럼 순서·행 위치 해시·구간 비중복(Test 포함)·Test 헤더·행 수를 검사한다. 원본 데이터는 읽지 않으며 모든 수치·라벨의 진실성이나 원래 승인 DB 전체를 독립 인증하지 않는다. 파일과 manifest를 함께 바꿀 수 있는 로컬 관리자에 대한 진본 인증도 아니다.
 
 내보내기는 사용자가 명시적으로 선택한 로컬 복사다. 외부 공유 승인이나 에이전트 자동 게시가 아니며 네트워크 전송·권한 확대·Git 추적 추가는 하지 않는다. 기존 `/data/**` 제외 규칙을 그대로 적용한다. 묶음에는 실제 특징·라벨·ID·처리 통계가 있으므로 LLM·외부 추적 서비스로 보내지 않는다.
 

@@ -193,7 +193,10 @@ class PartitionExportExecutionTest(unittest.TestCase):
             cwd=root, capture_output=True, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
-        self.assertFalse((Path(request.output_directory) / "exports/test").exists())
+        # 복사 허용 목록만으로 Test 구간까지 기록한다. 새 공통 부모 모듈은 복사 목록에 넣지 않는다.
+        self.assertTrue((Path(request.output_directory) / "exports/test/input.bin").is_file())
+        self.assertNotIn("src/agents/partition_input_contract.py", WORKER_FILES)
+        self.assertNotIn("src/agents/partition_export_results.py", WORKER_FILES)
 
 
     def test_mismatched_reply_is_rejected(self):
@@ -221,6 +224,40 @@ class PartitionExportExecutionTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             status(self.tool)
+
+    def test_commit_includes_test_partition_after_source_check(self):
+        """커밋 폴더와 결과 참조에 Test가 함께 있고 Train 후보 입력 계약은 그대로 Train·Validation만 연다."""
+        result, output, _ = self.run_export()
+        self.assertEqual(result.status, "completed")
+        self.assertEqual({path.name for path in output.iterdir()},
+                         {"train", "validation", "test", "partition_exports.json", "AGENT_COMPLETE.json"})
+        self.assertEqual(status(self.tool)["partition_contracts"], "passed")
+
+    def test_parent_rejects_self_consistent_test_forgery_before_commit(self):
+        """worker가 Test 값과 자체 snapshot·영수증 해시를 함께 바꿔도 부모 출처 값 대조에서 거부되고 커밋되지 않는다."""
+        def forged(request, root, signal):
+            outcome = self.transport(request, root, signal)
+            exports = Path(request.output_directory) / "exports"
+            fixtures.PartitionExportTest.forge_test(self, exports, lambda rows: rows[:1] + [[rows[1][0].replace(".00", ".50")] + rows[1][1:]] + rows[2:])
+            return outcome
+
+        result, output, task = self.run_export(forged)
+        self.assertEqual(result.status, "blocked_input")
+        self.assertFalse((output / "AGENT_COMPLETE.json").exists())
+        self.assertNotEqual(task["status"], "committed")
+
+    def test_approval_display_lists_test_output_and_its_limits(self):
+        """승인 화면이 Test 출력(원래 값 그대로)과 Test로 하지 않는 일을 실행 전에 보여 준다."""
+        self.waiting()
+        shown = []
+
+        with patch("os.isatty", return_value=True), patch("secrets.token_hex", return_value="abcd1234"), patch("builtins.input", return_value="wrong"),                 patch("builtins.print", side_effect=lambda *args, **kwargs: shown.append(" ".join(map(str, args)))):
+            self.assertEqual(approve(self.tool), {"code": "APPROVAL_DECLINED"})
+
+        payload = json.loads(shown[0])
+        self.assertEqual(payload["partitions"], ["train", "validation", "test"])
+        self.assertIn("Test 배정 행은 원래 값 그대로 test/에 기록합니다", payload["notice"])
+        self.assertIn("LLM 전송", payload["notice"])
 
     def test_interactive_approval_accepts_only_exact_token(self):
         """대화형 승인도 범위 재확인을 거치며 다른 확인 문자열은 발급하지 않는다."""

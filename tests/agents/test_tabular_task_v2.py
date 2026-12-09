@@ -116,6 +116,11 @@ class TabularTaskV2Test(TabularTaskV2Fixture):
         self.assertIn("후보", task["candidate"]["facts"]["text"])
         self.assertEqual(self.calls.count("apply_preparation"), 0)
         self.assertEqual(task["consents"]["C"]["content"]["source_contract_id"], source_id)
+        # 결정 C 동의 내용·문구가 확정 Test 원본 내보내기와 그 한계를 실행 전에 보여 준다.
+        self.assertEqual(task["consents"]["C"]["content"]["test_output"], "verbatim_test_v1")
+        adapter = task_adapters.adapter("tabular_v2")
+        self.assertIn("Test는 원래 값 그대로", adapter.consent_c_text())
+        self.assertIn("test/", adapter.consent_d_text())
 
         task = orchestrator.approve_apply(task["task_id"], root=self.store)
         self.assertEqual(task["phase"], "completed", task.get("problem"))
@@ -126,7 +131,12 @@ class TabularTaskV2Test(TabularTaskV2Fixture):
         self.assertIn("로컬 전달 묶음", task["report"]["text"])
         self.assertEqual({item["label"]: item["value"] for item in facts["metrics"]}["입력 행"], 6)
         partitions = {row["대상 구간"]: row["처리 후"] for row in facts["comparison"] if row["항목"] == "구간 행 수"}
-        self.assertEqual(partitions, {"train": "3행 변환", "validation": "2행 변환", "test": "변환하지 않음"})
+        self.assertEqual(partitions, {"train": "3행 변환", "validation": "2행 변환", "test": "변환하지 않음 (원본 1행을 test/에 제공)"})
+        self.assertEqual(task["consents"]["D"]["content"]["test_output"], "verbatim_test_v1")
+        self.assertTrue(any("Test 1행은 변환 없이 원래 값으로" in line for line in facts["highlights"]))
+        self.assertIn({"구분": "미처리", "내용": "Test 구간: 확정 배정 행을 변환 없이 원래 값으로 test/에 제공했습니다. "
+                                              "기준 산출·변환에는 쓰지 않았습니다."}, facts["warnings"])
+        self.assertTrue(any("load_handoff_test" in line for line in facts["usage"]))
         # 원래 입력 해석 키는 본문에 두지 않고 기술 상세에만 둔다. 사용자용 설명은 참고 사항에 있다.
         self.assertFalse(any("read_spec" in line or "header_repair=" in line for line in facts["lines"]))
         self.assertTrue(any(text.startswith("입력 해석: ") for text in facts["cautions"]))
@@ -136,6 +146,8 @@ class TabularTaskV2Test(TabularTaskV2Fixture):
         self.assertTrue(any("load_handoff_partition" in line for line in facts["usage"]))
         uses = {row["파일"]: row["용도"] for row in facts["files"]}
         self.assertIn("원래 자료형 보존", uses["prepared/train_rows.json"])
+        self.assertTrue({"test/test_rows.json", "test/table/data.jsonl"} <= set(uses))
+        self.assertIn("변환하지 않은", uses["test/table/data.jsonl"])
         self.assertEqual(facts["technical"]["source_contract_id"], source_id)
         self.assertEqual(len(facts["technical"]["manifest_sha256"]), 64)
         self.assertTrue(any(row["컬럼"] == "id" and row["역할"] == "식별자" for row in facts["processing"]))
@@ -172,6 +184,10 @@ class TabularTaskV2Test(TabularTaskV2Fixture):
         # 결과 파일은 자료형을 보존한 reader로 바로 쓸 수 있다.
         features, rows = load_handoff_partition(Path(facts["outputs"]["bundle"]), "train")
         self.assertEqual(rows["id"].tolist(), ["0012", "0034", "0056"])
+        from src.agents.csv_handoff_contract import load_handoff_test
+        test, positions = load_handoff_test(Path(facts["outputs"]["bundle"]))
+        self.assertEqual((len(test), len(positions)), (1, 1))
+        self.assertTrue(all(type(value) is str for value in test["id"]))
         self.assertEqual(rows["flag"].tolist(), [1, 0, 1])
         self.assertEqual(len(features), 3)
         self.assertEqual(set(task["consents"]), {"A", "C", "D"})

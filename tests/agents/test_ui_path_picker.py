@@ -127,7 +127,7 @@ class PathPickerAppTest(unittest.TestCase):
             source = Path(directory) / "실험 파일.csv"
             source.write_bytes(b"x,y\n1,2\n")
             with patch.object(path_picker, "pick_local_path", return_value={"status": "selected", "path": str(source)}) as pick:
-                app = AppTest.from_file(str(ROOT / "src/ui/app.py")).run()
+                app = AppTest.from_file(str(ROOT / "tests/agents/legacy_llm_menu_app.py")).run()
                 app.checkbox(key="ui_show_advanced_tools").check().run()
                 app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
                 app.selectbox(key="ui_source_mode_widget").set_value(CSV_SOURCE).run()
@@ -146,7 +146,7 @@ class PathPickerAppTest(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
 
         with patch.object(path_picker, "pick_local_path", return_value={"status": "cancelled"}) as pick:
-            app = AppTest.from_file(str(ROOT / "src/ui/app.py")).run()
+            app = AppTest.from_file(str(ROOT / "tests/agents/legacy_llm_menu_app.py")).run()
             app.checkbox(key="ui_show_advanced_tools").check().run()
             app.selectbox(key="ui_workflow_mode").select("LLM 제안").run()
             app.selectbox(key="ui_source_mode_widget").set_value(CSV_SNAPSHOT).run()
