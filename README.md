@@ -2,169 +2,237 @@
 
 > 전처리 에이전트·센서 기반 머신러닝·웨이퍼맵 딥러닝으로 구성하는 반도체 품질 분석 프로토타입
 
-[프로젝트 문서](docs/README.md) · [에이전트 문서](docs/agents/GUIDE.md) · [WM-811K 설계](docs/WM811K/PREPROCESSING_DESIGN.md) · [SECOM 결과](reports/README.md#secom-공개-결과-요약) · [SECOM Model Card](docs/secom/model_card_v2.md)
+[![전처리 에이전트 통합 작업 화면 — 요청·동의·LLM 권장안·질문·계획 확인·적용·결과 보고서](docs/agents/media/agent_intro.gif)](docs/agents/media/agent_intro.mp4)
+
+▶ 이미지를 누르면 자막이 있는 [전체 영상(MP4, 64초)](docs/agents/media/agent_intro.mp4)으로 이동합니다. 공개 Titanic 데이터와 로컬 모델 qwen3.5:9b로 전처리 에이전트의 통합 작업을 실제 실행한 화면입니다. 모델 의견은 앱이 "확인된 사실 아님"으로 구분해 표시합니다.
+
+[실행 환경](#실행-환경) · [빠른 시작](#빠른-시작) · [구성도](#전체-구성도) · [폴더 구조](#폴더-구조) · [결과](#결과) · [출처](#참고-자료와-출처) · [프로젝트 문서](docs/README.md)
 
 ## 프로젝트 소개
 
-공정 센서의 불량 위험 선별과 검사 결과 웨이퍼맵의 결함 패턴 진단을 함께 다루는 프로젝트입니다. 전처리 에이전트가 데이터 준비 작업을 관리하고, 머신러닝과 딥러닝은 서로 다른 입력·정답·평가 기준으로 검증합니다.
-
-### 역할 분담
+공정 센서의 불량 위험 선별과 검사 결과 웨이퍼맵의 결함 패턴 진단을 함께 다룹니다. 전처리 에이전트가 데이터 준비 작업을 관리하고, 머신러닝과 딥러닝은 서로 다른 입력·정답·평가 기준으로 검증합니다.
 
 | 영역 | 역할 | 담당 | 현재 상태 |
 | --- | --- | --- | --- |
-| 전처리 에이전트 | CSV·웨이퍼맵 전처리의 모듈 선택·사용자 승인·격리 실행·결과 관리 | 양현승 | CSV v2·`.npz` 통합 작업 구현, 합성 입력의 실제 격리·사용자 흐름 확인. 검증 범위·모델 한계는 에이전트 안내 참조 |
-| SECOM 머신러닝 | 공정 센서로 불량 위험 선별, 핵심 센서 20개 선택, OOF 문턱 비교·저장·추론 | ML: 양현승 / 데이터·EDA: 이종수 | V2 실험·저장·복원·기존 Test 비교 완료 |
-| WM-811K 딥러닝 | 검사 결과 맵의 9종 패턴 분류, 3모델 비교와 클래스별 오류 분석 | 이종수 | 학습 39회로 튜닝 후 Validation으로 선정·동결한 ResNet18 종합후보·CNN 비교후보의 최종 Test 평가 완료 |
+| 전처리 에이전트 | CSV·`.npz` 전처리의 진단·권장안·사용자 동의·격리 실행·결과 보고서 | 양현승 | CSV·`.npz` 통합 작업 구현. 검증 범위와 모델 한계는 [에이전트 안내](docs/agents/GUIDE.md#현재-구현-상태) 참조 |
+| SECOM 머신러닝 | 공정 센서로 불량 위험 선별, 핵심 센서 20개 선택, 판정 문턱 비교·저장·추론 | ML: 양현승 / 데이터·EDA: 이종수 | V2 실험·저장·복원·기존 Test 비교 완료 |
+| WM-811K 딥러닝 | 검사 결과 맵의 9종 패턴 분류, 3모델 비교와 클래스별 오류 분석 | 이종수 | 학습 39회, Validation 기반 후보 동결, 최종 Test 평가 완료 |
 
-## 세 가지 구성 요소
+## 전체 구성도
 
-에이전트는 설정으로 정한 전처리 코드를 실행·관리하는 역할입니다. 라벨·split·변환 기준을 임의로 바꾸거나 모델 판정을 대신하지 않습니다. CSV는 품질·EDA·분할부터 Train 기준 산출·적용·로컬 전달까지, WM은 canonical 이후 정상 개발 6단계를 지원합니다. 로컬 LLM은 실행안을 제안하고 별도 허용된 결과를 해설하며, 직접 실행·승인 권한은 없습니다. 기존 SECOM 전처리는 에이전트 없이도 실행할 수 있습니다. 현재 범위와 보류 항목은 [에이전트 안내](docs/agents/GUIDE.md#현재-구현-상태)를 따릅니다.
+세 영역은 로컬에서 각각 시작하는 **독립 실행 경로**이며, 영역 사이에 결과를 자동으로 전달하지 않습니다.
 
-### 전처리 에이전트 화면
+```mermaid
+flowchart TB
+    subgraph WM["WM-811K 딥러닝"]
+        direction TB
+        W1["웨이퍼 검사맵"] --> W2["격리 변환 · 검증 · EDA"]
+        W2 --> W3["Lot 비중첩 분할<br/>캐시 · Dataset"]
+        W3 --> W4["3모델 학습 · Validation 비교"]
+        W4 --> W5["후보 동결 · 최종 Test 평가"]
+    end
+    subgraph SECOM["SECOM 머신러닝"]
+        direction TB
+        S1["센서 · 라벨"] --> S2["병합 · 점검 · 분할"]
+        S2 --> S3["센서 선택 · 모델 비교<br/>학습 fold 안에서 fit"]
+        S3 --> S4["XGBoost 학습"]
+        S4 --> S5["평가 · 저장 · 추론"]
+    end
+    subgraph AGENT["전처리 에이전트"]
+        direction TB
+        A1["CSV · NPZ 입력"] --> A2["화면 · 진단 · 계획"]
+        A2 -->|"사용자가 동의한 범위"| A3["격리 계산 · 결과 검증<br/>AppContainer + Job"]
+        A3 --> A4["전처리 결과 · 보고서"]
+        A2 -->|"제한된 요약"| L["로컬 LLM<br/>Ollama"]
+        L -->|"검증할 권장안 · 질문"| A2
+    end
+```
 
-[![전처리 에이전트 통합 작업 화면 — 요청·동의·LLM 권장안·질문·계획 확인·적용·결과 보고서](docs/agents/media/agent_intro.gif)](docs/agents/media/agent_intro.mp4)
+- **LLM의 권한:** 실행안과 질문을 제안할 뿐, 직접 실행하거나 승인할 수 없습니다. 원본 행·이미지·배열·로컬 경로·승인 정보는 자동으로 첨부하지 않습니다.
+- **에이전트와 실험의 관계:** SECOM·WM 실행은 에이전트 없이도 가능하며, 에이전트는 SECOM 모델이나 평가 결과를 사용하지 않습니다. 웨이퍼맵 전용 처리는 고급 도구에서 지원하고, 통합 작업에는 아직 연결하지 않았습니다.
+- **두 데이터셋의 관계:** 같은 웨이퍼로 대응되지 않으므로 학습과 평가를 따로 수행합니다.
 
-공개 Titanic 데이터와 로컬 모델 qwen3.5:9b(Ollama)로 「전처리 작업실 · 통합 작업」을 실제로 실행한 화면입니다. 이미지를 누르면 자막이 들어간 전체 영상(MP4, 64초)을 볼 수 있습니다. 화면의 모델 의견은 앱이 "확인된 사실 아님"으로 구분해 표시하며, 내용의 타당성은 사용자가 확인합니다.
+상세 구조는 [책임 구분](https://didgustmd23.github.io/waferguard/responsibilities.html) · [내부 구조](https://didgustmd23.github.io/waferguard/internal.html) · [격리 경계](https://didgustmd23.github.io/waferguard/isolation.html) 그림과 [에이전트 설계](docs/agents/DESIGN.md)에 있습니다. 세 그림은 커밋 `4fd209c` 시점의 구조 기록입니다.
 
-### 전체 구성도
+## 실행 환경
 
-세 영역은 로컬에서 각각 시작하는 **독립 실행 경로**입니다. 실행 간 결과를 자동 전달하는 연결은 없습니다. 아래 그림은 커밋 `4fd209c` 시점의 구조 기록입니다. 그림의 WM 점선은 당시 계획을 뜻하며, 현재는 3모델 학습과 Validation 비교가 구현됐습니다.
+| 항목 | 기준 |
+| --- | --- |
+| OS | Windows x64. 에이전트의 격리 실행은 Windows AppContainer·Job Object를 사용 |
+| Python | 3.12 (Conda 환경 `wm-gpu312`) |
+| GPU | WM-811K 학습: CUDA 13.0 빌드를 지원하는 NVIDIA GPU와 드라이버. SECOM과 에이전트의 전처리 계산은 CPU 사용 |
+| 딥러닝 | PyTorch 2.14.1+cu130, torchvision 0.29.1+cu130 |
+| 로컬 LLM | [Ollama](https://ollama.com/download) + `qwen3.5:9b`. 연결에 실패하면 기본 계획으로 진행 |
+| ROS | 사용하지 않음 |
 
-[![WaferGuard 전체 구성도 — 전처리 에이전트·SECOM·WM의 독립 실행 경로](docs/architecture/overview.svg)](https://didgustmd23.github.io/waferguard/overview.html)
+전체 패키지와 버전 범위는 [requirements.txt](requirements.txt)에 있습니다. PyTorch는 Windows·Python 3.12용 설치 파일로 고정했으므로 다른 OS나 Python 버전에서는 이 파일로 설치할 수 없습니다.
 
-[인터랙티브 전체 구성도](https://didgustmd23.github.io/waferguard/overview.html) · [책임 구분](https://didgustmd23.github.io/waferguard/responsibilities.html) · [내부 구조](https://didgustmd23.github.io/waferguard/internal.html) · [격리 경계](https://didgustmd23.github.io/waferguard/isolation.html)
+## 빠른 시작
 
-> 인터랙티브 링크는 GitHub Pages 배포 후 열립니다. 배포 전에는 [구성도 HTML](docs/architecture/overview.html)을 내려받아 브라우저에서 열 수 있습니다. 그림은 커밋 `4fd209c` 기준이며, 상세 계약은 [DESIGN](docs/agents/DESIGN.md)을 따릅니다.
+[Git](https://git-scm.com/downloads)과 [Miniconda](https://docs.conda.io/projects/miniconda/en/latest/)를 설치한 뒤 Anaconda PowerShell Prompt에서 실행합니다.
 
-- **일반 연결선:** 각 영역 내부의 주요 실행·처리 흐름(SECOM의 머신러닝 학습 포함). **붉은 승인 경로:** 동의 범위에서만 실행. **WM 학습·평가 점선:** 기준 커밋 당시의 계획 표시이며 현재 미구현을 뜻하지 않습니다. 세 영역 사이의 자동 실행·데이터 전달 화살표는 없습니다.
-- 에이전트 격리 worker의 계산은 `src/preprocessing`(표형·배열), 고급 WM 등록 모듈은 `src/wafer_dl`·`scripts/wm_sandbox`를 씁니다. SECOM 실험 전처리는 `src/modeling_preprocessing.py` 등 기존 Pipeline입니다.
-- 로컬 Ollama에는 동의 범위의 목표·허용 이름/구조·집계·계획/선택지만 보내고, 검증 대상 권장안·질문과 별도 정책의 해설만 받습니다.
-- 에이전트는 SECOM 저장 모델·평가 결과를 사용하지 않습니다. SECOM·WM의 기존 실행은 에이전트 없이 수행할 수 있습니다.
-- 웨이퍼 계산은 기존 WM CLI와 에이전트의 고급 WM 등록 모듈에서 재사용합니다. 이것은 아직 별도인 통합 작업의 웨이퍼 프로파일 연결 완료를 뜻하지 않습니다.
-- 모든 전처리가 하나의 엔진으로 통합된 것은 아닙니다. 표형/배열 공통 계산, 기존 SECOM Pipeline, 웨이퍼 전용 계산의 실제 위치를 구분합니다.
-- `logs/agents`에는 작업 기록·보고서와 배열 적용 결과가 있고, CSV 전달 묶음은 `data/processed/agents/handoffs`에 있습니다.
-- LLM에는 요청 계약이 허용한 자료만 전달합니다. 원본 행·이미지/배열·로컬 경로·승인 정보는 자동 첨부하지 않으며 실행·승인 권한도 없습니다.
-- 에이전트 내부 구조는 [에이전트 설계](docs/agents/DESIGN.md#내부-구조), WM 학습·평가의 현재 범위와 후속 계획은 [도메인 설계](docs/WM811K/PREPROCESSING_DESIGN.md#학습평가-계획)를 따릅니다.
-
-두 데이터셋에는 동일 웨이퍼 대응 관계가 없으므로 **독립 학습·평가**를 수행합니다. 향후 `센서 위험 선별 → 검사맵 확보 가정 → 패턴 진단` 연결은 가상 흐름 데모이며 실제 통합 검출 성능을 뜻하지 않습니다. WM-811K는 광학 사진이 아닌 다이별 검사 결과 맵이고, `None` 패턴도 최종 양품 판정과 같지 않습니다.
-
-## SECOM 구현과 핵심 결과
-
-UCI SECOM의 **1,567개 표본·590개 센서·불량 104건**으로 불균형 이진 분류를 수행했습니다. 높은 정확도보다 불량 미검, 시간 변화에 대한 검증, 센서 축소와 재현 가능한 Pipeline에 초점을 둡니다.
-
-- 결측률 50% 초과·상수 센서를 학습 fold 안에서 제거하고 개수를 기록합니다.
-- 결측 처리·스케일링·특징 선택을 Pipeline 안에서 학습해 데이터 누수를 방지합니다.
-- 반복 교차검증과 시간순 검증으로 모델·전처리·센서 선택 방법을 비교합니다.
-- 고정 센서 20개와 저장된 학습 통계만으로 예측하고, 저장·복원 정합성을 검증합니다.
-
-연구용 주후보는 **반복 weighted gain Top-20 + XGBoost(깊이 2, 규제 1)**입니다.
-
-### 센서 축소 비교
-
-| 후보 | 시간순 3구간 평균 AP | 표준편차 | 평균 ROC-AUC |
-| --- | ---: | ---: | ---: |
-| 품질 필터 후 전체 센서 | 0.174873 | 0.133225 | 0.600997 |
-| 구간별 재선택 Top-20 | 0.171439 | 0.050729 | 0.620441 |
-
-AP 상대 하락은 **1.96%**입니다. 전체 모델은 깊이 3, Top-20은 깊이 2이므로 센서 수와 모델 설정을 함께 변경한 후보 비교입니다. 아래 저장된 고정 센서 모델의 성능과는 평가 범위가 다릅니다.
-
-### 고정 센서 20개 모델
-
-두 후보는 센서·학습 통계·분류기를 공유하며, 과거 OOF에서 선택한 문턱만 다릅니다. **이후 개발 구간 272행·불량 9건**의 결과입니다.
-
-| OOF Recall 목표 | 이후 Recall | 위험 대상 선별 비율 | TP / FP / FN / TN |
-| --- | ---: | ---: | --- |
-| 90% — 미검 우선 | 100.00% | 94.49% | 9 / 248 / 0 / 15 |
-| 80% — 부담 비교 | 88.89% | 50.37% | 8 / 129 / 1 / 134 |
-
-두 시나리오의 AP는 **0.323619**, ROC-AUC는 **0.795944**입니다. 저장·복원 검증 33행에서 최대 확률 차이는 0.0이었고 확률·판정·라벨이 일치했습니다. 이 검증은 탐지 성능 평가가 아닙니다.
-
-독립 최종 Test 결과나 미래 검출률 보장이 아니며, 높은 Recall과 함께 많은 정상 표본도 선별됩니다. 정확한 문턱·집계값·평가 범위는 [공개 결과 요약](reports/README.md#secom-공개-결과-요약), 선택 과정과 과거 V1 결과는 [실험 요약](docs/secom/SECOM_ML_SUMMARY.md)과 [보고서](docs/secom/report.md)에 기록했습니다.
-
-### 기존 Test에서 V1·V2 비교 — ML 실험 마무리
-
-저장된 V2를 **V1과 동일한 Test 236행·불량 9건**에서 재학습·문턱 조절 없이 평가했습니다. 위 개발 구간 272행의 결과와 구분합니다.
-
-| 후보 | Recall | 위험 대상 선별 비율 | TP / FP / FN / TN |
-| --- | ---: | ---: | --- |
-| V1 | 11.11% | 13.14% | 1 / 30 / 8 / 197 |
-| V2 — OOF 목표 90% | 100.00% | 94.92% | 9 / 215 / 0 / 12 |
-| V2 — OOF 목표 80% | 66.67% | 46.19% | 6 / 103 / 3 / 124 |
-
-AP는 V1 **0.040461 → V2 0.075077**, ROC-AUC는 **0.488008 → 0.682330**으로 개선됐습니다. 다만 90% 시나리오는 거의 전부를 선별하고, 80% 시나리오는 Test Recall 목표에 미달했습니다. V1의 평가 결과를 참고한 개발 이력이 있어 완전 미사용 독립 Test로 주장하지 않습니다.
-
-동일 학습 범위·XGBoost 설정의 전체 센서 444개 기준도 같은 Test에서 비교했습니다. AP는 전체 **0.065251**, 고정 Top-20 **0.075077**입니다. Top-20은 검출 건수가 많지만 선별 부담도 높습니다. [전체 센서 비교 그림](reports/README.md#전체-센서고정-top-20의-동일-test-비교)과 [상세 보고서](docs/secom/report.md#37-전체-센서고정-top-20의-동일-기존-test-비교--2026-10-09)를 함께 확인하세요.
-
-팀원 제안인 LightGBM gain Top-20도 시간순·동일 OOF Recall 목표로 비교했으나 기존 V2 대비 개선을 확인하지 못해 비교 이력으로 보존했습니다. **기존 V2를 주후보로 유지하며 SECOM ML 실험을 마무리합니다.** 상세 조건은 [보고서 35.5·36절](docs/secom/report.md#355-저장-v2의-기존-v1-test-구간-비교--2026-10-09)을 참고하세요.
-
-## 데이터와 그래프
-
-데이터 출처는 [UCI SECOM](https://archive.ics.uci.edu/dataset/179/secom)입니다. 센서 파일과 label·timestamp 파일을 병합하며, label은 `-1`(정상), `1`(불량)입니다. 원본 데이터는 저장소에 포함하지 않습니다.
-
-WM-811K는 [Kaggle 배포본](https://www.kaggle.com/datasets/qingyi/wm811k-wafer-map)을 사용합니다. Lot 비중첩 분할의 Train 121,261건·Validation 25,827건으로 학습 39회를 실행하고, Validation으로 정한 두 구성을 Test 전에 동결해 같은 Test 25,834건으로 평가했습니다. Test Macro-F1은 종합후보 ResNet18 **84.77 ± 0.57%**, 비교후보 SmallWaferCNN **82.71 ± 0.15%**입니다(각 3 seed). 학습률 스케줄이 달라 구조만의 비교가 아니고, ResNet18은 Scratch Precision 43.51%로 오탐이 많으며 SmallWaferCNN은 61.19%입니다. 과거 평가 분할과 현재 Test의 표본 겹침은 미확인이므로 완전한 미사용을 보증하지 않습니다. 같은 Test를 seed별로 반복 평가한 값이며 통계적 유의성이나 실제 현장 불량 검출률을 뜻하지 않습니다. 상세는 [WM-811K 보고서](reports/wm811k/report.md#22-최종-test-결과)를 봅니다. 원본·가공 데이터, checkpoint, 실행별 보고서는 저장소에 포함하지 않습니다. 재현 절차와 한계는 [WM-811K 기록](docs/WM811K/CACHE_DATASET.md)에 정리했습니다.
-
-![SECOM 클래스 분포](reports/secom/figures/eda/step3/class_distribution.png)
-
-센서 중요도·기간별 분포·진단 그래프는 [결과물 목록](reports/README.md#secom-노트북과-그림), 로컬 실험 로그를 읽는 분석 화면은 [analysis.ipynb](reports/secom/analysis.ipynb)에서 확인합니다. 중요도 그림의 Top-20이 저장 모델의 고정 센서 목록과 같다고 가정하지 않습니다.
-
-## 빠른 시작 — 현재 구현된 SECOM
-
-Windows x64/Python 3.12의 GPU 통합 환경에서, 프로젝트 루트 기준으로 실행합니다.
-
-`requirements.txt` 하나로 SECOM ML·WM 딥러닝·에이전트·UI·노트북 의존성을 설치합니다. PyTorch는 CUDA 13.0 빌드로 고정합니다. 아래 Conda 환경이 이미 있으면 생성 명령은 생략하세요.
+### 1. 설치
 
 ```powershell
-conda create -n wm-gpu312 python=3.12
+git clone https://github.com/didgustmd23/waferguard.git
+cd waferguard
+conda create -y -n wm-gpu312 python=3.12
 conda activate wm-gpu312
 python -m pip install -r requirements.txt
 python -m pip check
+```
+
+### 2. 전처리 에이전트 실행
+
+LLM 권장안을 사용하려면 Ollama를 설치하고 실행한 상태에서 모델을 한 번 내려받습니다.
+
+```powershell
+ollama pull qwen3.5:9b
+```
+
+화면을 시작하고 브라우저에서 <http://127.0.0.1:8501>을 엽니다.
+
+```powershell
 python -m streamlit run src/ui/app.py --server.address 127.0.0.1
 ```
 
-[UCI 원본](https://archive.ics.uci.edu/dataset/179/secom)의 `secom.data`, `secom_labels.data`를 `data/raw/`에 둔 뒤 데이터 준비를 진행합니다.
+CSV 또는 `.npz` 파일과 목표를 입력하면 진단 → 권장안·질문 → 계획 확인 → 전처리 → 결과 보고서 순서로 진행합니다. 화면에서 관리자 권한이 필요하다고 안내하면 서버를 종료하고 관리자 권한 PowerShell에서 다시 시작하세요. 자세한 순서는 [통합 작업 안내](docs/agents/GUIDE.md#통합-작업)에 있습니다.
+
+### 3. SECOM 데이터 준비와 모델 비교
+
+새로 복제한 폴더를 기준으로 한 명령입니다. 데이터 준비 명령은 `data/processed/`, `data/splits/integrated/`, `reports/secom/figures/eda/step3/`에 결과를 쓰므로, 기존 결과를 보존하려면 먼저 [출력 경로](docs/secom/USAGE.md#데이터-분할--모델링의-선행-단계)를 바꾸세요.
 
 ```powershell
+Invoke-WebRequest https://archive.ics.uci.edu/static/public/179/secom.zip -OutFile data/raw/secom.zip
+Expand-Archive data/raw/secom.zip -DestinationPath data/raw
 python -m src.sensor_ml.data_pipeline.step1_merge_data
 python -m src.sensor_ml.data_pipeline.step2_data_check
 python -m src.sensor_ml.data_pipeline.step3_split
 ```
 
-기존 산출물을 보존해야 할 때는 재실행 전에 출력 경로를 변경하세요. 위 명령은 데이터 준비이며 저장된 V2 모델을 자동 생성하지 않습니다.
+전체 센서와 Top-20 XGBoost를 비교합니다.
 
 ```powershell
-# 자동 테스트
+python -m src.sensor_ml.experiments.step6_feature_compare --train data/splits/integrated/time_train.csv --experiments xgboost_all xgboost_top_20 --output logs/xgboost_top20_run/feature_compare.csv --details-dir logs/xgboost_top20_run/details --n-jobs 2
+```
+
+이 명령은 실행 예시이며 아래 V2 결과를 그대로 재현하지는 않습니다. V2의 조건은 [실험 노트](docs/secom/EXPERIMENT_NOTES.md), 저장 모델의 추론은 [실행 안내](docs/secom/USAGE.md#v2-시나리오-저장복원)를 참고하세요.
+
+### 4. WM-811K 학습 준비
+
+먼저 PyTorch가 GPU를 인식하는지 확인합니다.
+
+```powershell
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
+
+[Kaggle 배포본](https://www.kaggle.com/datasets/qingyi/wm811k-wafer-map)의 `LSWMD.pkl`은 pickle 파일이라 바로 열지 않고 [격리 환경에서 검사·변환](docs/WM811K/SANDBOX_SETUP.md)합니다. 이후 분할·캐시·학습·평가 명령은 [WM-811K 실행 안내](docs/WM811K/CACHE_DATASET.md)에 순서대로 있습니다.
+
+### 5. 자동 테스트
+
+```powershell
 python -m unittest discover -s tests -v
 ```
 
-설정은 `config.json`(공통 실험 조건)과 `configs/datasets/secom.json`(데이터셋 입력 계약)으로 분리합니다. [상세 실행 안내](docs/secom/USAGE.md), [Dataset Profile 작성법](docs/secom/DATASET_PROFILE.md), [V2 모델 보존·추론 절차](docs/secom/USAGE.md#v2-시나리오-저장복원)를 참고하세요. 데이터·전체 로그·모델 묶음은 로컬 산출물이므로 저장소 복제만으로 제공되지 않습니다.
+원본·가공 데이터, 모델 파일, 전체 실행 로그는 저장소에 포함하지 않습니다.
 
-## 주요 폴더
+## 폴더 구조
 
 ```text
-configs/          데이터셋별 Profile·실험 설정
-src/              재사용 코어 (저장 모델 클래스 경로 유지)
-  sensor_ml/      센서 ML 데이터·실험·진단·평가·추론 실행기
-  preprocessing/  공통 전처리 코어(역할 계약·품질·EDA·분할·변환·배열)
-  agents/         전처리 작업 조정·승인·격리·결과 검증
-  ui/             Streamlit 화면(통합 작업·고급 도구)
-  wafer_dl/       맵 전처리·캐시·Dataset·CNN 학습·평가
-tests/            입력 계약·전처리·평가·추론 검증
-docs/secom/       실험 보고서·재현 조건·Model Card·실행 안내
-reports/secom/    공개 결과 요약·그림·분석 노트북
-data/             로컬 원본·병합 데이터·split
-logs/             로컬 실행 기록과 상세 결과
-models/           로컬 후보 모델 묶음
+waferguard/
+├─ configs/          데이터셋 Profile·에이전트·실험 설정
+├─ src/
+│  ├─ agents/        전처리 작업 조정·승인·격리·결과 검증
+│  ├─ preprocessing/ 공통 전처리 계산(품질·EDA·분할·변환·배열)
+│  ├─ sensor_ml/     센서 ML 데이터·실험·진단·평가·추론
+│  ├─ wafer_dl/      웨이퍼맵 변환·캐시·Dataset·학습·평가
+│  └─ ui/            Streamlit 화면
+├─ scripts/          회귀 실행·RAG 점검·WM 원본 격리 변환
+├─ tests/            자동 테스트
+├─ docs/             에이전트·SECOM·WM-811K 문서와 구성도
+├─ reports/          공개 결과 요약·그림·분석 노트북
+├─ data/             로컬 원본·가공 데이터·분할 (내용은 Git 제외)
+├─ logs/             로컬 실행 기록 (내용은 Git 제외)
+├─ models/           로컬 모델 파일 (내용은 Git 제외)
+├─ config.json       SECOM 공통 실험 조건
+└─ requirements.txt  통합 의존성
 ```
 
-소스별 역할은 [src/README.md](src/README.md), SECOM 실행과 남은 제출 확인은 [USAGE](docs/secom/USAGE.md), 프로젝트 일정은 [PROJECT_SCHEDULE](docs/PROJECT_SCHEDULE.md), 실험별 재현 조건은 [실험 노트](docs/secom/EXPERIMENT_NOTES.md)에서 관리합니다.
+소스별 역할은 [src/README.md](src/README.md)에 있습니다.
 
-SECOM 실행기는 `src/sensor_ml/`, 전처리 실행 관리는 `src/agents/`, 웨이퍼 계산은 `src/wafer_dl/`로 구분합니다. 현재 지원 범위는 [에이전트 안내](docs/agents/GUIDE.md), 웨이퍼 도메인·학습 계약은 [WM-811K 설계](docs/WM811K/PREPROCESSING_DESIGN.md)를 따릅니다.
+## 결과
 
-## 한계와 확장
+### WM-811K 웨이퍼맵 패턴 분류
 
-- 소표본·불균형 데이터이며, 불량 9건의 개발 평가에서 얻은 100% Recall을 일반화 성능으로 주장하지 않습니다.
-- 위험 대상 선별 비율은 `(TP + FP) / N`입니다. 양성 판정은 실제 불량 확정이 아닙니다.
-- 익명 센서의 중요도는 인과관계를 뜻하지 않으며, 다른 데이터에 적용하려면 입력 의미와 모델을 다시 검증해야 합니다.
-- SECOM과 WM-811K는 동일 웨이퍼로 대응되지 않습니다. 향후 연결 데모는 흐름 검증용이며 두 모델의 통합 성능을 실증한 것으로 표현하지 않습니다.
+Lot이 겹치지 않게 나눈 Train 121,261건·Validation 25,827건으로 학습했습니다. Validation으로 고른 두 구성을 동결한 뒤 같은 Test 25,834건에서 평가했습니다. 값은 seed 3개의 평균 ± 표본표준편차입니다.
 
-UCI SECOM 데이터셋은 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)을 따릅니다. 데이터 사용 시 출처를 함께 표기하세요.
+| Test 지표 (%) | ResNet18 — 종합후보 | SmallWaferCNN — 비교후보 |
+| --- | ---: | ---: |
+| Macro-F1 | **84.77 ± 0.57** | 82.71 ± 0.15 |
+| Accuracy | **97.55 ± 0.20** | 97.13 ± 0.10 |
+| Macro-Recall | **92.51 ± 0.16** | 87.66 ± 1.11 |
+| Macro-Precision | **80.54 ± 1.62** | 79.39 ± 1.07 |
+| Scratch Precision | 43.51 ± 11.63 | **61.19 ± 5.47** |
+
+![WM-811K Test 클래스별 Precision·Recall·F1](reports/wm811k/figures/final_test_v1/test_class_metrics.png)
+
+- ResNet18은 평균 성능이 높지만 Scratch 오탐이 많습니다. 모든 클래스에서 앞서는 모델은 없습니다.
+- 두 모델은 학습률 스케줄이 달라 구조만의 비교가 아닙니다. 통계적 유의성은 검정하지 않았습니다.
+- 과거 평가 분할과 현재 Test의 표본 겹침은 확인되지 않아, 완전히 미사용한 Test라고 보증하지 않습니다.
+
+클래스별 수치와 학습 조건은 [WM-811K 보고서](reports/wm811k/report.md#22-최종-test-결과)에 있습니다.
+
+### SECOM 불량 위험 선별
+
+UCI SECOM의 1,567개 표본·590개 센서·불량 104건을 사용했습니다. 연구용 주후보 V2는 고정 센서 20개와 XGBoost를 사용합니다. 아래는 V1과 **같은 Test 236행·불량 9건**에서 재학습과 문턱 조절 없이 비교한 결과입니다.
+
+| 후보 | Recall | 위험 대상 선별 비율 | TP / FP / FN / TN | AP | ROC-AUC |
+| --- | ---: | ---: | --- | ---: | ---: |
+| V1 | 11.11% | 13.14% | 1 / 30 / 8 / 197 | 0.0405 | 0.4880 |
+| V2 — OOF Recall 목표 90% | 100.00% | 94.92% | 9 / 215 / 0 / 12 | 0.0751 | 0.6823 |
+| V2 — OOF Recall 목표 80% | 66.67% | 46.19% | 6 / 103 / 3 / 124 | 0.0751 | 0.6823 |
+
+- 목표 90% 설정은 불량을 모두 찾았지만 거의 전부를 위험 대상으로 선별합니다. 목표 80% 설정은 Test에서 목표 Recall에 미달했습니다.
+- V1의 평가 결과를 참고해 개발했으므로 완전히 독립된 Test 결과가 아닙니다.
+- 위험 대상 선별 비율은 `(TP + FP) / N`이며 실제 불량 비율이 아닙니다.
+
+센서를 줄인 영향은 시간순 3구간 개발 비교에서 확인했습니다.
+
+| 후보 | 평균 AP | 표준편차 | 평균 ROC-AUC |
+| --- | ---: | ---: | ---: |
+| 품질 필터 후 전체 센서 | 0.1749 | 0.1332 | 0.6010 |
+| 구간별 재선택 Top-20 | 0.1714 | 0.0507 | 0.6204 |
+
+AP의 상대 하락은 1.96%입니다. 두 후보는 모델 깊이도 달라 센서 수만 줄인 효과는 아닙니다. 개발 구간 평가와 전체 센서의 Test 비교 등 나머지 수치는 [공개 결과 요약](reports/README.md#secom-공개-결과-요약), 모델의 용도와 제한은 [Model Card](docs/secom/model_card_v2.md), 실험 과정은 [SECOM 보고서](docs/secom/report.md)에 있습니다.
+
+### 한계
+
+- SECOM은 불량 표본이 적습니다. 불량 9건에서 얻은 Recall 100%를 일반화 성능으로 해석할 수 없습니다.
+- 익명 센서의 중요도는 인과관계를 뜻하지 않습니다.
+- WM-811K는 광학 사진이 아닌 다이별 검사 결과 맵입니다. `None` 패턴은 최종 양품 판정이 아니며, 분류 성능은 현장 불량 검출률이 아닙니다.
+- 에이전트의 형식 검사를 통과한 LLM 권장안도 내용이 틀릴 수 있어 사용자가 확인해야 합니다. 전처리 완료는 모델 성능 검증을 뜻하지 않습니다.
+
+## 참고 자료와 출처
+
+### 데이터와 논문
+
+| 자료 | 사용한 곳 | 이용 조건 |
+| --- | --- | --- |
+| [UCI SECOM](https://archive.ics.uci.edu/dataset/179/secom) | 센서 기반 불량 위험 선별 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), 출처 표기 |
+| [WM-811K Wafer Map (Kaggle, QINGYI)](https://www.kaggle.com/datasets/qingyi/wm811k-wafer-map) | 웨이퍼맵 패턴 분류 | 내려받을 때 배포 페이지에서 확인 |
+| Wu·Jang·Chen, [Wafer Map Failure Pattern Recognition and Similarity Ranking for Large-Scale Data Sets](https://doi.org/10.1109/TSM.2014.2364237) | WM-811K 원 연구 | — |
+
+### 오픈소스와 모델
+
+| 구분 | 프로젝트 |
+| --- | --- |
+| 머신러닝 | [scikit-learn](https://github.com/scikit-learn/scikit-learn), [XGBoost](https://github.com/dmlc/xgboost), [LightGBM](https://github.com/microsoft/LightGBM) |
+| 딥러닝 | [PyTorch](https://github.com/pytorch/pytorch), [torchvision](https://github.com/pytorch/vision)의 [ResNet18](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.resnet18.html)·[MobileNetV3-Small](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.mobilenet_v3_small.html) (2채널 입력으로 변경, 사전학습 가중치 미사용) |
+| 에이전트·화면 | [LangGraph](https://github.com/langchain-ai/langgraph), [LangChain](https://github.com/langchain-ai/langchain), [Ollama](https://github.com/ollama/ollama), [Streamlit](https://github.com/streamlit/streamlit) |
+| 언어·임베딩 모델 | [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B), [BGE-M3](https://huggingface.co/BAAI/bge-m3) (실험적 검색 근거 기능, 기본 꺼짐) |
+
+### 튜토리얼과 공식 문서
+
+- [AWS WM-811K 예제](https://github.com/aws-samples/amazon-ec2-nice-dcv-semiconductor-wafer-data): 웨이퍼맵 원본 필드의 의미와 활용
+- [scikit-learn — Common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html): 데이터 누수 방지
+- [Microsoft — AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer), [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects): 에이전트의 격리 실행과 자원 제한
